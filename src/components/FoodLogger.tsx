@@ -17,7 +17,8 @@ import {
   StopCircle,
   Star,
   ShoppingBag,
-  AlertTriangle
+  AlertTriangle,
+  Edit3
 } from 'lucide-react';
 import { dbService } from '../services/db';
 import {
@@ -47,6 +48,7 @@ export interface BasketItem {
   brand?: string;
   imageUrl?: string;
   estimated?: boolean;
+  missingNutrition?: boolean;
   categoryHint?: string;
   units: PortionUnit[];
   unitName: string;
@@ -59,7 +61,7 @@ export interface BasketItem {
   source: DataSourceType;
   isLiquid?: boolean;
   volumeMl?: number;
-  basePer100g: { kcal: number; protein: number; carbs: number; fat: number };
+  basePer100g: { kcal: number | null; protein: number | null; carbs: number | null; fat: number | null };
   includeMilk?: boolean;
   milkType?: any;
   milkVolumeMl?: number;
@@ -75,26 +77,269 @@ interface Props {
   existingMealLogs?: FoodLogEntry[];
   onClose: () => void;
   onSaved: () => void;
+  onEditExistingLog?: (entry: FoodLogEntry) => void;
+  onDeleteExistingLog?: (id: string) => Promise<void>;
 }
 
-const DEFAULT_MEALS = [
-  'Kahvaltı',
-  'Öğle',
-  'Akşam',
-  'Ara Öğün',
-  'Öğün 1',
-  'Öğün 2',
-  'Öğün 3',
-  'Öğün 4',
-  'Öğün 5'
+interface DrinkCatalogItem {
+  id: string;
+  name: string;
+  aliases: string[];
+  queryEn: string;
+  isZeroOrDiet?: boolean;
+  defaultUnitName: string;
+  defaultMl: number;
+  kind: 'water' | 'tea' | 'coffee' | 'espresso' | 'can' | 'bottle' | 'glass' | 'other';
+  estimatedOnly?: boolean;
+}
+
+const DRINK_UNITS: PortionUnit[] = [
+  { name: 'shot', gramsOrMl: 30 },
+  { name: 'fincan', gramsOrMl: 70 },
+  { name: 'çay bardağı', gramsOrMl: 100 },
+  { name: 'su bardağı', gramsOrMl: 200 },
+  { name: 'kupa', gramsOrMl: 300 },
+  { name: 'kutu', gramsOrMl: 330 },
+  { name: 'küçük şişe', gramsOrMl: 500 },
+  { name: 'büyük şişe', gramsOrMl: 1000 },
+  { name: 'ml', gramsOrMl: 1 }
 ];
+
+const DRINK_CATALOG: DrinkCatalogItem[] = [
+  { id: 'd_su', name: 'Su', aliases: ['icme suyu', 'dogal su'], queryEn: 'water tap', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'water' },
+  { id: 'd_maden', name: 'Sade Maden Suyu', aliases: ['soda', 'sade soda'], queryEn: 'carbonated water mineral', defaultUnitName: 'küçük şişe', defaultMl: 200, kind: 'bottle' },
+  { id: 'd_kola', name: 'Kola', aliases: ['cola', 'klasik kola'], queryEn: 'cola carbonated beverage', defaultUnitName: 'kutu', defaultMl: 330, kind: 'can' },
+  { id: 'd_kola_zero', name: 'Kola Zero', aliases: ['cola zero', 'sekersiz kola', 'cola light', 'diyet kola'], queryEn: 'cola diet zero calorie', isZeroOrDiet: true, defaultUnitName: 'kutu', defaultMl: 330, kind: 'can' },
+  { id: 'd_fanta', name: 'Portakallı Gazoz', aliases: ['fanta'], queryEn: 'orange soda', defaultUnitName: 'kutu', defaultMl: 330, kind: 'can' },
+  { id: 'd_sprite', name: 'Limonlu Gazoz', aliases: ['sprite', '7up'], queryEn: 'lemon lime soda', defaultUnitName: 'kutu', defaultMl: 330, kind: 'can' },
+  { id: 'd_ice_tea_s', name: 'Şeftalili Soğuk Çay', aliases: ['ice tea seftali', 'fusetea seftali'], queryEn: 'iced tea peach', defaultUnitName: 'kutu', defaultMl: 330, kind: 'can' },
+  { id: 'd_ice_tea_l', name: 'Limonlu Soğuk Çay', aliases: ['ice tea limon', 'fusetea limon'], queryEn: 'iced tea lemon', defaultUnitName: 'kutu', defaultMl: 330, kind: 'can' },
+  { id: 'd_ayran', name: 'Ayran', aliases: ['yayik ayran'], queryEn: 'ayran yogurt drink', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_kefir', name: 'Kefir', aliases: ['sade kefir'], queryEn: 'kefir plain', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_sut_tam', name: 'Tam Yağlı Süt', aliases: ['sut'], queryEn: 'milk whole', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_sut_yarim', name: 'Yarım Yağlı Süt', aliases: ['yarim yagli sut'], queryEn: 'milk reduced fat 2%', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_sut_laktozsuz', name: 'Laktozsuz Süt', aliases: ['laktozsuz'], queryEn: 'lactose free milk', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_sut_yagsiz', name: 'Yağsız Süt', aliases: ['light sut'], queryEn: 'milk skim fat free', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_badem_sutu', name: 'Badem Sütü', aliases: ['almond milk'], queryEn: 'almond milk unsweetened', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_yulaf_sutu', name: 'Yulaf Sütü', aliases: ['oat milk'], queryEn: 'oat milk', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_soya_sutu', name: 'Soya Sütü', aliases: ['soy milk'], queryEn: 'soymilk', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_cay', name: 'Siyah Çay', aliases: ['cay', 'demli cay'], queryEn: 'tea black brewed', defaultUnitName: 'çay bardağı', defaultMl: 100, kind: 'tea' },
+  { id: 'd_yesil_cay', name: 'Yeşil Çay', aliases: ['green tea'], queryEn: 'tea green brewed', defaultUnitName: 'kupa', defaultMl: 300, kind: 'tea' },
+  { id: 'd_bitki_cayi', name: 'Bitki Çayı', aliases: ['ihlamur', 'papatya'], queryEn: 'herbal tea', defaultUnitName: 'kupa', defaultMl: 300, kind: 'tea' },
+  { id: 'd_turk_kahvesi', name: 'Türk Kahvesi', aliases: ['turk kahvesi'], queryEn: 'coffee turkish', defaultUnitName: 'fincan', defaultMl: 70, kind: 'coffee' },
+  { id: 'd_filtre_kahve', name: 'Filtre Kahve', aliases: ['americano'], queryEn: 'coffee brewed black', defaultUnitName: 'kupa', defaultMl: 300, kind: 'coffee' },
+  { id: 'd_espresso', name: 'Espresso', aliases: ['single espresso'], queryEn: 'espresso', defaultUnitName: 'shot', defaultMl: 30, kind: 'espresso' },
+  { id: 'd_latte', name: 'Latte', aliases: ['caffe latte'], queryEn: 'coffee latte milk', defaultUnitName: 'kupa', defaultMl: 300, kind: 'coffee' },
+  { id: 'd_cappuccino', name: 'Cappuccino', aliases: ['kapucino'], queryEn: 'cappuccino', defaultUnitName: 'kupa', defaultMl: 300, kind: 'coffee' },
+  { id: 'd_portakal_suyu', name: 'Portakal Suyu', aliases: ['taze portakal suyu'], queryEn: 'orange juice', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_elma_suyu', name: 'Elma Suyu', aliases: ['elma suyu'], queryEn: 'apple juice', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_nar_suyu', name: 'Nar Suyu', aliases: ['nar suyu'], queryEn: 'pomegranate juice', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_visne_suyu', name: 'Vişne Suyu', aliases: ['visne nektari'], queryEn: 'cherry juice', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_limonata', name: 'Limonata', aliases: ['limonata'], queryEn: 'lemonade', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_salgam', name: 'Şalgam Suyu', aliases: ['salgam'], queryEn: 'turnip juice', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass', estimatedOnly: true },
+  { id: 'd_salep', name: 'Salep', aliases: ['sahlep'], queryEn: 'milk sweetened hot drink', defaultUnitName: 'kupa', defaultMl: 300, kind: 'coffee', estimatedOnly: true },
+  { id: 'd_boza', name: 'Boza', aliases: ['boza'], queryEn: 'fermented grain drink', defaultUnitName: 'kupa', defaultMl: 300, kind: 'glass', estimatedOnly: true },
+  { id: 'd_enerji', name: 'Enerji İçeceği', aliases: ['redbull', 'monster'], queryEn: 'energy drink', defaultUnitName: 'kutu', defaultMl: 250, kind: 'can' },
+  { id: 'd_enerji_zero', name: 'Şekersiz Enerji İçeceği', aliases: ['redbull sugarfree', 'monster zero'], queryEn: 'energy drink sugar free', isZeroOrDiet: true, defaultUnitName: 'kutu', defaultMl: 250, kind: 'can' },
+  { id: 'd_tonik', name: 'Tonik', aliases: ['tonic'], queryEn: 'tonic water', defaultUnitName: 'kutu', defaultMl: 250, kind: 'can' },
+  { id: 'd_bira', name: 'Bira', aliases: ['lager', 'pilsen'], queryEn: 'beer regular', defaultUnitName: 'küçük şişe', defaultMl: 500, kind: 'bottle' },
+  { id: 'd_bira_alkolsuz', name: 'Alkolsüz Bira', aliases: ['malt icecek'], queryEn: 'beer non alcoholic', defaultUnitName: 'kutu', defaultMl: 330, kind: 'can' },
+  { id: 'd_hindistan_ceviz', name: 'Hindistan Cevizi Suyu', aliases: ['coconut water'], queryEn: 'coconut water', defaultUnitName: 'kutu', defaultMl: 330, kind: 'can' },
+  { id: 'd_domates_suyu', name: 'Domates Suyu', aliases: ['tomato juice'], queryEn: 'tomato juice', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_uzum_suyu', name: 'Üzüm Suyu', aliases: ['grape juice'], queryEn: 'grape juice', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_seftali_suyu', name: 'Şeftali Suyu', aliases: ['peach juice'], queryEn: 'peach juice', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_kayisi_nektari', name: 'Kayısı Nektarı', aliases: ['kayisi suyu'], queryEn: 'apricot nectar', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_greyfurt_suyu', name: 'Greyfurt Suyu', aliases: ['grapefruit juice'], queryEn: 'grapefruit juice', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_ananas_suyu', name: 'Ananas Suyu', aliases: ['pineapple juice'], queryEn: 'pineapple juice', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_cikolatali_sut', name: 'Çikolatalı Süt', aliases: ['kakaolu sut'], queryEn: 'chocolate milk', defaultUnitName: 'kutu', defaultMl: 200, kind: 'can' },
+  { id: 'd_muzlu_sut', name: 'Muzlu Süt', aliases: ['banana milk'], queryEn: 'milk flavored banana', defaultUnitName: 'kutu', defaultMl: 200, kind: 'can' },
+  { id: 'd_cilekli_sut', name: 'Çilekli Süt', aliases: ['strawberry milk'], queryEn: 'milk flavored strawberry', defaultUnitName: 'kutu', defaultMl: 200, kind: 'can' },
+  { id: 'd_sicak_cikolata', name: 'Sıcak Çikolata', aliases: ['hot chocolate'], queryEn: 'hot chocolate', defaultUnitName: 'kupa', defaultMl: 300, kind: 'coffee' },
+  { id: 'd_mocha', name: 'Mocha', aliases: ['caffe mocha'], queryEn: 'mocha coffee', defaultUnitName: 'kupa', defaultMl: 300, kind: 'coffee' },
+  { id: 'd_macchiato', name: 'Macchiato', aliases: ['caramel macchiato'], queryEn: 'macchiato', defaultUnitName: 'kupa', defaultMl: 200, kind: 'coffee' },
+  { id: 'd_izotonik', name: 'İzotonik Spor İçeceği', aliases: ['sports drink', 'powerade'], queryEn: 'sports drink', defaultUnitName: 'küçük şişe', defaultMl: 500, kind: 'bottle' },
+  { id: 'd_izotonik_zero', name: 'Şekersiz Spor İçeceği', aliases: ['zero sports drink'], queryEn: 'sports drink low calorie', isZeroOrDiet: true, defaultUnitName: 'küçük şişe', defaultMl: 500, kind: 'bottle' },
+  { id: 'd_kombu_cayi', name: 'Kombu Çayı', aliases: ['kombucha'], queryEn: 'kombucha', defaultUnitName: 'küçük şişe', defaultMl: 330, kind: 'bottle' },
+  { id: 'd_zencefil_cay', name: 'Zencefil Çayı', aliases: ['ginger tea'], queryEn: 'ginger tea', defaultUnitName: 'kupa', defaultMl: 300, kind: 'tea' },
+  { id: 'd_nane_limon', name: 'Nane Limon', aliases: ['nane limon cayi'], queryEn: 'mint tea', defaultUnitName: 'kupa', defaultMl: 300, kind: 'tea' },
+  { id: 'd_hibiskus', name: 'Hibiskus Çayı', aliases: ['hibiscus tea'], queryEn: 'hibiscus tea', defaultUnitName: 'kupa', defaultMl: 300, kind: 'tea' },
+  { id: 'd_matcha', name: 'Matcha Latte', aliases: ['matcha'], queryEn: 'matcha latte', defaultUnitName: 'kupa', defaultMl: 300, kind: 'coffee' },
+  { id: 'd_badem_zero', name: 'Şekersiz Badem Sütü', aliases: ['unsweetened almond milk'], queryEn: 'almond milk unsweetened', isZeroOrDiet: true, defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_keci_sutu', name: 'Keçi Sütü', aliases: ['goat milk'], queryEn: 'goat milk', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_pirinc_sutu', name: 'Pirinç Sütü', aliases: ['rice milk'], queryEn: 'rice milk', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_havuc_suyu', name: 'Havuç Suyu', aliases: ['carrot juice'], queryEn: 'carrot juice', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_kereviz_suyu', name: 'Kereviz Suyu', aliases: ['celery juice'], queryEn: 'celery juice', defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass' },
+  { id: 'd_smoothie_yesil', name: 'Yeşil Smoothie', aliases: ['green smoothie'], queryEn: 'green smoothie', defaultUnitName: 'kupa', defaultMl: 300, kind: 'glass' },
+  { id: 'd_smoothie_meyve', name: 'Meyveli Smoothie', aliases: ['fruit smoothie'], queryEn: 'fruit smoothie', defaultUnitName: 'kupa', defaultMl: 300, kind: 'glass' },
+  { id: 'd_milkshake', name: 'Milkshake', aliases: ['vanilyali milkshake'], queryEn: 'milkshake', defaultUnitName: 'kupa', defaultMl: 300, kind: 'glass' },
+  { id: 'd_zencefil_gazoz', name: 'Zencefilli Gazoz', aliases: ['ginger ale'], queryEn: 'ginger ale', defaultUnitName: 'kutu', defaultMl: 330, kind: 'can' },
+  { id: 'd_zencefil_zero', name: 'Şekersiz Zencefilli Gazoz', aliases: ['diet ginger ale'], queryEn: 'ginger ale diet', isZeroOrDiet: true, defaultUnitName: 'kutu', defaultMl: 330, kind: 'can' },
+  { id: 'd_kok_bira', name: 'Kök Bira', aliases: ['root beer'], queryEn: 'root beer', defaultUnitName: 'kutu', defaultMl: 330, kind: 'can' },
+  { id: 'd_soguk_kahve', name: 'Soğuk Kahve', aliases: ['cold brew', 'iced coffee'], queryEn: 'iced coffee unsweetened', defaultUnitName: 'kupa', defaultMl: 300, kind: 'coffee' },
+  { id: 'd_soguk_latte', name: 'Soğuk Latte', aliases: ['iced latte'], queryEn: 'iced latte', defaultUnitName: 'kupa', defaultMl: 300, kind: 'coffee' },
+  { id: 'd_soguk_cay_zero', name: 'Şekersiz Soğuk Çay', aliases: ['diet iced tea'], queryEn: 'iced tea unsweetened', isZeroOrDiet: true, defaultUnitName: 'kutu', defaultMl: 330, kind: 'can' },
+  { id: 'd_limonlu_soda', name: 'Limonlu Soda', aliases: ['limonlu maden suyu'], queryEn: 'sparkling water lemon', defaultUnitName: 'küçük şişe', defaultMl: 200, kind: 'bottle' },
+  { id: 'd_elmali_soda', name: 'Elmalı Soda', aliases: ['elmali maden suyu'], queryEn: 'sparkling water apple', defaultUnitName: 'küçük şişe', defaultMl: 200, kind: 'bottle' },
+  { id: 'd_cilekli_soda', name: 'Çilekli Soda', aliases: ['cilekli maden suyu'], queryEn: 'sparkling water strawberry', defaultUnitName: 'küçük şişe', defaultMl: 200, kind: 'bottle' },
+  { id: 'd_karpuz_soda', name: 'Karpuz Çilekli Soda', aliases: ['karpuz soda'], queryEn: 'sparkling water watermelon', defaultUnitName: 'küçük şişe', defaultMl: 200, kind: 'bottle' },
+  { id: 'd_beyaz_sarap', name: 'Beyaz Şarap', aliases: ['white wine'], queryEn: 'wine table white', defaultUnitName: 'su bardağı', defaultMl: 150, kind: 'glass' },
+  { id: 'd_kirmizi_sarap', name: 'Kırmızı Şarap', aliases: ['red wine'], queryEn: 'wine table red', defaultUnitName: 'su bardağı', defaultMl: 150, kind: 'glass' },
+  { id: 'd_raki', name: 'Rakı', aliases: ['yeni raki', 'tekirdag raki'], queryEn: 'distilled spirit anise', defaultUnitName: 'shot', defaultMl: 50, kind: 'espresso', estimatedOnly: true },
+  { id: 'd_protein_shake', name: 'Hazır Protein İçecek', aliases: ['protein shake'], queryEn: 'protein drink ready to drink', defaultUnitName: 'küçük şişe', defaultMl: 330, kind: 'bottle' },
+  { id: 'd_et_suyu', name: 'Kemik Suyu / Et Suyu', aliases: ['et suyu'], queryEn: 'beef broth', defaultUnitName: 'kupa', defaultMl: 250, kind: 'coffee' },
+  { id: 'd_tavuk_suyu', name: 'Tavuk Suyu', aliases: ['tavuk suyu'], queryEn: 'chicken broth', defaultUnitName: 'kupa', defaultMl: 250, kind: 'coffee' }
+];
+
+function isZeroQuery(q: string): boolean {
+  const n = normalizeSearchText(q);
+  return n.includes('zero') || n.includes('sekersiz') || n.includes('diet') || n.includes('light');
+}
+
+function resolveDrinkUnits(entry?: Partial<DrinkCatalogItem>): PortionUnit[] {
+  if (entry?.kind === 'espresso') return [DRINK_UNITS[0], DRINK_UNITS[8]];
+  if (entry?.kind === 'coffee') return [DRINK_UNITS[1], DRINK_UNITS[2], DRINK_UNITS[3], DRINK_UNITS[4], DRINK_UNITS[8]];
+  if (entry?.kind === 'tea') return [DRINK_UNITS[2], DRINK_UNITS[3], DRINK_UNITS[4], DRINK_UNITS[8]];
+  if (entry?.kind === 'can') return [DRINK_UNITS[5], DRINK_UNITS[3], DRINK_UNITS[4], DRINK_UNITS[8]];
+  if (entry?.kind === 'bottle') return [DRINK_UNITS[6], DRINK_UNITS[7], DRINK_UNITS[5], DRINK_UNITS[3], DRINK_UNITS[8]];
+  return [DRINK_UNITS[2], DRINK_UNITS[3], DRINK_UNITS[4], DRINK_UNITS[5], DRINK_UNITS[6], DRINK_UNITS[7], DRINK_UNITS[8]];
+}
+
+function searchDrinkCatalogInstant(query: string): DrinkCatalogItem[] {
+  const n = normalizeSearchText(query.trim());
+  if (!n) return DRINK_CATALOG.slice(0, 30);
+  const wantZero = isZeroQuery(n);
+  return DRINK_CATALOG.filter((d) => {
+    const hay = [d.name, ...d.aliases].map(normalizeSearchText).join(' ');
+    if (!hay.includes(n) && !n.split(/\s+/).every((tok) => hay.includes(tok))) return false;
+    if (wantZero && !d.isZeroOrDiet) return false;
+    if (!wantZero && (n === 'kola' || n === 'cola') && d.isZeroOrDiet) return false;
+    return true;
+  });
+}
+
+async function searchDrinksOnline(query: string): Promise<any[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const wantZero = isZeroQuery(q);
+  const catalogMatch = searchDrinkCatalogInstant(q)[0];
+  const results: any[] = [];
+
+  try {
+    const offUrl = `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=8`;
+    const res = await fetch(offUrl);
+    if (res.ok) {
+      const data = await res.json();
+      for (const p of data.products || []) {
+        const name = String(p.product_name_tr || p.product_name || '').trim();
+        if (!name || wantZero !== isZeroQuery(name)) continue;
+        const n = p.nutriments || {};
+        const kcalRaw = n['energy-kcal_100g'];
+        const hasKcal = typeof kcalRaw === 'number' && !Number.isNaN(kcalRaw);
+        results.push({
+          id: `off_${p.code || name}`,
+          name,
+          brand: p.brands || 'Open Food Facts',
+          imageUrl: p.image_front_small_url || '',
+          isLiquid: true,
+          source: 'Veritabanı',
+          missingNutrition: !hasKcal,
+          defaultUnitName: 'kutu',
+          defaultVolumeMl: 330,
+          per100ml: {
+            kcal: hasKcal ? Math.round(kcalRaw) : null,
+            protein: typeof n.proteins_100g === 'number' ? Number(n.proteins_100g.toFixed(1)) : null,
+            carbs: typeof n.carbohydrates_100g === 'number' ? Number(n.carbohydrates_100g.toFixed(1)) : null,
+            fat: typeof n.fat_100g === 'number' ? Number(n.fat_100g.toFixed(1)) : null
+          }
+        });
+      }
+    }
+  } catch {}
+
+  const usdaKey = (import.meta as any).env?.VITE_USDA_API_KEY || '';
+  if (usdaKey) {
+    try {
+      const params = new URLSearchParams({
+        api_key: usdaKey,
+        query: catalogMatch?.queryEn || q,
+        dataType: 'Foundation,SR Legacy,Survey (FNDDS)',
+        pageSize: '6'
+      });
+      const res = await fetch(`https://api.nal.usda.gov/fdc/v1/foods/search?${params.toString()}`);
+      if (res.ok) {
+        const data = await res.json();
+        for (const f of data.foods || []) {
+          const findNut = (num: string) => {
+            const found = (f.foodNutrients || []).find((x: any) => String(x.nutrientNumber) === num);
+            return typeof found?.value === 'number' ? found.value : null;
+          };
+          const kcal = findNut('208');
+          results.push({
+            id: `usda_${f.fdcId}`,
+            name: catalogMatch?.name || String(f.description || q),
+            brand: `USDA ${f.dataType || ''}`.trim(),
+            isLiquid: true,
+            source: 'Veritabanı',
+            estimated: Boolean(catalogMatch?.estimatedOnly),
+            missingNutrition: kcal === null,
+            defaultUnitName: catalogMatch?.defaultUnitName || 'su bardağı',
+            defaultVolumeMl: catalogMatch?.defaultMl || 200,
+            per100ml: {
+              kcal: kcal !== null ? Math.round(kcal) : null,
+              protein: findNut('203') !== null ? Number(findNut('203')!.toFixed(1)) : null,
+              carbs: findNut('205') !== null ? Number(findNut('205')!.toFixed(1)) : null,
+              fat: findNut('204') !== null ? Number(findNut('204')!.toFixed(1)) : null
+            }
+          });
+        }
+      }
+    } catch {}
+  }
+
+  return results;
+}
+
+async function lookupDrinkByBarcode(barcode: string): Promise<any | null> {
+  const clean = barcode.trim();
+  if (!clean) return null;
+  try {
+    const res = await fetch(`https://world.openfoodfacts.net/api/v2/product/${encodeURIComponent(clean)}.json`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    const p = data.product;
+    if (!p) return null;
+    const n = p.nutriments || {};
+    const kcalRaw = n['energy-kcal_100g'];
+    const hasKcal = typeof kcalRaw === 'number' && !Number.isNaN(kcalRaw);
+    return {
+      id: `barcode_${clean}`,
+      name: String(p.product_name_tr || p.product_name || clean).trim(),
+      brand: p.brands || 'Barkod',
+      imageUrl: p.image_front_small_url || '',
+      isLiquid: true,
+      source: 'Etiket',
+      missingNutrition: !hasKcal,
+      defaultUnitName: 'kutu',
+      defaultVolumeMl: 330,
+      per100ml: {
+        kcal: hasKcal ? Math.round(kcalRaw) : null,
+        protein: typeof n.proteins_100g === 'number' ? Number(n.proteins_100g.toFixed(1)) : null,
+        carbs: typeof n.carbohydrates_100g === 'number' ? Number(n.carbohydrates_100g.toFixed(1)) : null,
+        fat: typeof n.fat_100g === 'number' ? Number(n.fat_100g.toFixed(1)) : null
+      }
+    };
+  } catch {
+    return null;
+  }
+}
+
+const DEFAULT_MEALS = ['Kahvaltı', 'Öğle', 'Akşam', 'Ara Öğün', 'Öğün 1', 'Öğün 2', 'Öğün 3', 'Öğün 4', 'Öğün 5'];
 const LAST_PORTION_KEY = 'makrotakip_last_portion_v1';
+const RECENT_FOODS_KEY = 'makrotakip_recent_foods_v1';
 
 function normalizeSource(raw: unknown): DataSourceType {
   const allowed: DataSourceType[] = ['Veritabanı', 'AI Tahmini', 'Etiket'];
-  if (typeof raw === 'string' && (allowed as string[]).includes(raw)) {
-    return raw as DataSourceType;
-  }
+  if (typeof raw === 'string' && (allowed as string[]).includes(raw)) return raw as DataSourceType;
   return 'Veritabanı';
 }
 
@@ -107,15 +352,15 @@ function formatPortion(qty: number, unitName: string, total: number, isLiquid?: 
 }
 
 export function computeBasketItem(item: BasketItem): BasketItem {
-  const unitObj =
-    item.units.find((u) => u.name === item.unitName) || item.units[item.units.length - 1];
+  const unitObj = item.units.find((u) => u.name === item.unitName) || item.units[item.units.length - 1];
   const total = Math.round(Math.max(0, item.quantity) * Math.max(0, unitObj.gramsOrMl) * 10) / 10;
   const ratio = total / 100;
 
-  let kcal = item.basePer100g.kcal * ratio;
-  let protein = item.basePer100g.protein * ratio;
-  let carbs = item.basePer100g.carbs * ratio;
-  let fat = item.basePer100g.fat * ratio;
+  const missing = Boolean(item.missingNutrition);
+  let kcal = item.basePer100g.kcal === null ? 0 : item.basePer100g.kcal * ratio;
+  let protein = item.basePer100g.protein === null ? 0 : item.basePer100g.protein * ratio;
+  let carbs = item.basePer100g.carbs === null ? 0 : item.basePer100g.carbs * ratio;
+  let fat = item.basePer100g.fat === null ? 0 : item.basePer100g.fat * ratio;
 
   if (item.includeMilk && (item.milkVolumeMl || 0) > 0) {
     const m = computeMilkMacros(item.milkType || 'lactose_free', item.milkVolumeMl || 0);
@@ -124,7 +369,6 @@ export function computeBasketItem(item: BasketItem): BasketItem {
     carbs += m.carbs;
     fat += m.fat;
   }
-
   if (item.includeOil && (item.oilGrams || 0) > 0) {
     const oilKey = item.oilType && item.oilType in OIL_PRESETS ? item.oilType : 'olive_oil';
     const preset = OIL_PRESETS[oilKey];
@@ -137,6 +381,7 @@ export function computeBasketItem(item: BasketItem): BasketItem {
 
   return {
     ...item,
+    missingNutrition: missing,
     unitName: unitObj.name,
     grams: total,
     volumeMl: item.isLiquid ? total : item.volumeMl,
@@ -149,32 +394,37 @@ export function computeBasketItem(item: BasketItem): BasketItem {
 
 export function buildBasketItemFromRaw(raw: any): BasketItem {
   const cName = cleanFoodName(raw.name);
-  const g = Math.max(1, Number(raw.grams || raw.servingSizeGrams) || 100);
-  const portion = resolveFoodPortions({
-    name: cName,
-    categoryHint: raw.categoryHint,
-    pieceGrams: raw.pieceGrams,
-    servingGrams: g,
-    isLiquid: Boolean(raw.isLiquid)
-  });
-  const per100g = raw.per100g || {
-    kcal: Math.round(((Number(raw.kcal) || 0) / g) * 100),
-    protein: Number((((Number(raw.protein) || 0) / g) * 100).toFixed(1)),
-    carbs: Number((((Number(raw.carbs) || 0) / g) * 100).toFixed(1)),
-    fat: Number((((Number(raw.fat) || 0) / g) * 100).toFixed(1))
+  const isLiquid = Boolean(raw.isLiquid);
+  const g = Math.max(1, Number(raw.defaultVolumeMl || raw.grams || raw.servingSizeGrams) || 100);
+
+  let units: PortionUnit[];
+  if (isLiquid) {
+    units = Array.isArray(raw.units) && raw.units.length > 0 ? raw.units : resolveDrinkUnits(raw);
+  } else {
+    units = resolveFoodPortions({
+      name: cName,
+      categoryHint: raw.categoryHint,
+      pieceGrams: raw.pieceGrams,
+      servingGrams: g,
+      isLiquid: false
+    }).units;
+  }
+
+  const per100g = raw.per100ml || raw.per100g || {
+    kcal: raw.kcal === null ? null : Math.round(((Number(raw.kcal) || 0) / g) * 100),
+    protein: raw.protein === null ? null : Number((((Number(raw.protein) || 0) / g) * 100).toFixed(1)),
+    carbs: raw.carbs === null ? null : Number((((Number(raw.carbs) || 0) / g) * 100).toFixed(1)),
+    fat: raw.fat === null ? null : Number((((Number(raw.fat) || 0) / g) * 100).toFixed(1))
   };
 
   let lastMap: Record<string, { unitName: string; quantity: number }> = {};
   try {
     lastMap = JSON.parse(localStorage.getItem(LAST_PORTION_KEY) || '{}');
-  } catch {
-    // depolama okunamazsa varsayılana dön
-  }
-
-  const key = normalizeSearchText(cName);
-  const saved = lastMap[key];
-  const matchedUnit = saved ? portion.units.find((u) => u.name === saved.unitName) : undefined;
-  const defaultUnit = matchedUnit || portion.units[0];
+  } catch {}
+  const saved = lastMap[normalizeSearchText(cName)];
+  const matchedUnit = saved ? units.find((u) => u.name === saved.unitName) : undefined;
+  const preferredUnit = raw.defaultUnitName ? units.find((u) => u.name === raw.defaultUnitName) : undefined;
+  const defaultUnit = matchedUnit || preferredUnit || units[0];
   const defaultQty = matchedUnit && saved ? saved.quantity : 1;
 
   return computeBasketItem({
@@ -183,8 +433,9 @@ export function buildBasketItemFromRaw(raw: any): BasketItem {
     brand: raw.brand || '',
     imageUrl: raw.imageUrl || '',
     estimated: Boolean(raw.estimated),
+    missingNutrition: Boolean(raw.missingNutrition) || per100g.kcal === null,
     categoryHint: raw.categoryHint,
-    units: portion.units,
+    units,
     unitName: defaultUnit.name,
     quantity: defaultQty,
     grams: defaultUnit.gramsOrMl,
@@ -193,7 +444,7 @@ export function buildBasketItemFromRaw(raw: any): BasketItem {
     carbs: Number(raw.carbs) || 0,
     fat: Number(raw.fat) || 0,
     source: normalizeSource(raw.source),
-    isLiquid: portion.isLiquid,
+    isLiquid,
     basePer100g: per100g,
     includeMilk: false,
     milkType: 'lactose_free',
@@ -209,93 +460,57 @@ function saveLastPortion(item: BasketItem) {
     const map = JSON.parse(localStorage.getItem(LAST_PORTION_KEY) || '{}');
     map[normalizeSearchText(item.name)] = { unitName: item.unitName, quantity: item.quantity };
     localStorage.setItem(LAST_PORTION_KEY, JSON.stringify(map));
-  } catch {
-    // depolama yazılamazsa atla
-  }
-}
 
-function getCategoryEmoji(name: string, isLiquid?: boolean): string {
-  const n = normalizeSearchText(name);
-  if (
-    n.includes('domates') ||
-    n.includes('salatalik') ||
-    n.includes('patates') ||
-    n.includes('cilek') ||
-    n.includes('elma') ||
-    n.includes('muz')
-  ) {
-    return '🍅';
-  }
-  if (
-    n.includes('tavuk') ||
-    n.includes('et') ||
-    n.includes('biftek') ||
-    n.includes('balik') ||
-    n.includes('yumurta')
-  ) {
-    return '🍗';
-  }
-  if (
-    n.includes('ekmek') ||
-    n.includes('simit') ||
-    n.includes('pilav') ||
-    n.includes('makarna')
-  ) {
-    return '🍞';
-  }
-  if (
-    isLiquid ||
-    n.includes('sut') ||
-    n.includes('ayran') ||
-    n.includes('peynir') ||
-    n.includes('yogurt')
-  ) {
-    return '🥛';
-  }
-  return '🍽️';
+    const recent: any[] = JSON.parse(localStorage.getItem(RECENT_FOODS_KEY) || '[]');
+    const filtered = recent.filter((r) => normalizeSearchText(r.name) !== normalizeSearchText(item.name));
+    filtered.unshift({
+      id: item.id,
+      name: item.name,
+      brand: item.brand,
+      isLiquid: item.isLiquid,
+      grams: item.grams,
+      kcal: item.kcal,
+      protein: item.protein,
+      carbs: item.carbs,
+      fat: item.fat,
+      source: item.source,
+      per100g: item.basePer100g
+    });
+    localStorage.setItem(RECENT_FOODS_KEY, JSON.stringify(filtered.slice(0, 12)));
+  } catch {}
 }
-
-const FoodThumb: React.FC<{ name: string; imageUrl?: string; isLiquid?: boolean }> = ({
-  name,
-  imageUrl,
-  isLiquid
-}) => {
-  const [broken, setBroken] = useState(false);
-  if (imageUrl && !broken) {
-    return (
-      <img
-        src={imageUrl}
-        alt={name}
-        onError={() => setBroken(true)}
-        className="w-11 h-11 rounded-xl object-cover bg-zinc-950 border border-zinc-800 shrink-0"
-      />
-    );
-  }
-  return (
-    <div className="w-11 h-11 rounded-xl bg-zinc-950 border border-zinc-800 flex items-center justify-center text-xl shrink-0">
-      {getCategoryEmoji(name, isLiquid)}
-    </div>
-  );
-};
 
 export const FoodLogger: React.FC<Props> = ({
   date,
   initialMeal,
   existingMealLogs = [],
   onClose,
-  onSaved
+  onSaved,
+  onEditExistingLog,
+  onDeleteExistingLog
 }) => {
   const [mealName, setMealName] = useState(initialMeal);
-  const [mode, setMode] = useState<'search' | 'ai_search' | 'photo' | 'label' | 'quick'>('search');
+  const [mode, setMode] = useState<'search' | 'drinks' | 'ai_search' | 'photo' | 'label' | 'quick'>('search');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<any[]>([]);
+  const [drinkQuery, setDrinkQuery] = useState('');
+  const [drinkBarcode, setDrinkBarcode] = useState('');
+  const [drinkResults, setDrinkResults] = useState<any[]>(() => searchDrinkCatalogInstant(''));
+
   const [aiText, setAiText] = useState('');
   const [aiResults, setAiResults] = useState<BasketItem[]>([]);
   const [photoResults, setPhotoResults] = useState<BasketItem[]>([]);
   const [understoodText, setUnderstoodText] = useState('');
   const [pendingLabel, setPendingLabel] = useState<any>(null);
 
+  const [recentFoods, setRecentFoods] = useState<any[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem(RECENT_FOODS_KEY) || '[]');
+    } catch {
+      return [];
+    }
+  });
   const [customProducts, setCustomProducts] = useState<any[]>([]);
   const [savedMeals, setSavedMeals] = useState<any[]>([]);
   const [expandedMealId, setExpandedMealId] = useState<string | null>(null);
@@ -304,10 +519,7 @@ export const FoodLogger: React.FC<Props> = ({
   const [activeEditor, setActiveEditor] = useState<BasketItem | null>(null);
   const [basket, setBasket] = useState<BasketItem[]>([]);
   const [basketOpen, setBasketOpen] = useState(false);
-  const [duplicateWarning, setDuplicateWarning] = useState<{
-    item: BasketItem;
-    onConfirm: () => void;
-  } | null>(null);
+  const [duplicateWarning, setDuplicateWarning] = useState<{ item: BasketItem; onConfirm: () => void } | null>(null);
   const [confirmClose, setConfirmClose] = useState(false);
 
   const [loading, setLoading] = useState(false);
@@ -328,20 +540,13 @@ export const FoodLogger: React.FC<Props> = ({
     };
   }, []);
 
-  useEffect(() => {
-    if (activeEditor) topRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
-  }, [activeEditor]);
-
   function showToast(msg: string) {
     setToast(msg);
     window.setTimeout(() => setToast(''), 2500);
   }
 
   async function loadLocalLists() {
-    const [prods, meals] = await Promise.all([
-      dbService.getCustomProducts(),
-      dbService.getSavedMeals()
-    ]);
+    const [prods, meals] = await Promise.all([dbService.getCustomProducts(), dbService.getSavedMeals()]);
     setCustomProducts(prods || []);
     setSavedMeals(meals || []);
     const drafts: Record<string, BasketItem[]> = {};
@@ -354,30 +559,22 @@ export const FoodLogger: React.FC<Props> = ({
   function addToBasketWithCheck(item: BasketItem) {
     const computed = computeBasketItem(item);
     saveLastPortion(computed);
+    try {
+      setRecentFoods(JSON.parse(localStorage.getItem(RECENT_FOODS_KEY) || '[]'));
+    } catch {}
     const key = normalizeSearchText(computed.name);
     const exists = basket.some((b) => normalizeSearchText(b.name) === key);
     const commit = () => {
       setBasket((prev) => [...prev, { ...computed, id: crypto.randomUUID() }]);
       setActiveEditor(null);
       setDuplicateWarning(null);
-      showToast(`"${computed.name}" sepete eklendi.`);
+      showToast(`"${computed.name}" öğüne eklendi.`);
     };
     if (exists) {
       setDuplicateWarning({ item: computed, onConfirm: commit });
       return;
     }
     commit();
-  }
-
-  function applyOfflineSearch(q: string) {
-    const t = q.trim();
-    if (t.length < 2) {
-      setSearchResults([]);
-      return [];
-    }
-    const hits = searchOfflineFoods(t).slice(0, 60);
-    setSearchResults(hits);
-    return hits;
   }
 
   async function handleDatabaseSearch(e?: React.FormEvent) {
@@ -388,7 +585,8 @@ export const FoodLogger: React.FC<Props> = ({
       setError('Aramak için en az 2 harf yaz.');
       return;
     }
-    const localHits = applyOfflineSearch(q);
+    const localHits = searchOfflineFoods(q).slice(0, 60);
+    setSearchResults(localHits);
     setError('');
     if (!navigator.onLine) return;
     setLoading(true);
@@ -403,10 +601,36 @@ export const FoodLogger: React.FC<Props> = ({
       const merged = new Map<string, any>();
       for (const l of localHits) merged.set(normalizeSearchText(l.name), l);
       for (const r of remoteItems) {
-        const k = normalizeSearchText(r.name);
-        if (!merged.has(k)) merged.set(k, r);
+        if (!merged.has(normalizeSearchText(r.name))) merged.set(normalizeSearchText(r.name), r);
       }
       setSearchResults(Array.from(merged.values()).slice(0, 60));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleDrinkSearch(e?: React.FormEvent) {
+    if (e) e.preventDefault();
+    const q = drinkQuery.trim();
+    const instant = searchDrinkCatalogInstant(q);
+    setDrinkResults(instant);
+    if (!q || !navigator.onLine) return;
+    setLoading(true);
+    try {
+      const online = await searchDrinksOnline(q);
+      setDrinkResults([...online, ...instant]);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function handleBarcodeLookup() {
+    if (!drinkBarcode.trim()) return;
+    setLoading(true);
+    try {
+      const item = await lookupDrinkByBarcode(drinkBarcode);
+      if (!item) setError('Barkod bulunamadı. Etiketten ekle ile ekleyebilirsin.');
+      else setActiveEditor(buildBasketItemFromRaw(item));
     } finally {
       setLoading(false);
     }
@@ -479,9 +703,9 @@ export const FoodLogger: React.FC<Props> = ({
     const per100g = item.basePer100g ||
       item.per100g || {
         kcal: Math.round(((item.kcal || 0) / g) * 100),
-        protein: Number((((item.protein || 0) / g) * 100).toFixed(1)),
-        carbs: Number((((item.carbs || 0) / g) * 100).toFixed(1)),
-        fat: Number((((item.fat || 0) / g) * 100).toFixed(1))
+        protein: 0,
+        carbs: 0,
+        fat: 0
       };
     await dbService.saveCustomProduct({
       id: crypto.randomUUID(),
@@ -493,7 +717,7 @@ export const FoodLogger: React.FC<Props> = ({
       createdAt: Date.now()
     });
     await loadLocalLists();
-    showToast(`"${cName}" kayıtlı ürünlere eklendi.`);
+    showToast(`"${cName}" kalıcı olarak kaydedildi.`);
   }
 
   function toggleSpeech(target: 'search' | 'ai_search') {
@@ -512,15 +736,10 @@ export const FoodLogger: React.FC<Props> = ({
     rec.onresult = (ev: any) => {
       const t = ev.results?.[0]?.[0]?.transcript || '';
       if (!t) return;
-      if (target === 'search') {
-        setSearchQuery(t);
-        applyOfflineSearch(t);
-      } else {
-        setAiText((p) => (p ? `${p} ${t}` : t));
-      }
+      if (target === 'search') setSearchQuery(t);
+      else setAiText((p) => (p ? `${p} ${t}` : t));
     };
     rec.onend = () => setRecordingTarget(null);
-    rec.onerror = () => setRecordingTarget(null);
     speechRef.current = rec;
     setRecordingTarget(target);
     rec.start();
@@ -556,15 +775,6 @@ export const FoodLogger: React.FC<Props> = ({
   const basketKeys = new Set(basket.map((b) => normalizeSearchText(b.name)));
   const totalBasketKcal = Math.round(basket.reduce((s, x) => s + x.kcal, 0));
 
-  function handleRequestClose() {
-    if (basket.length > 0) {
-      setConfirmClose(true);
-    } else {
-      cancelActiveAiRequest();
-      onClose();
-    }
-  }
-
   return (
     <div
       ref={topRef}
@@ -588,25 +798,25 @@ export const FoodLogger: React.FC<Props> = ({
             type="text"
             value={mealName}
             onChange={(e) => setMealName(e.target.value)}
-            placeholder="Öğün adı"
             className="bg-zinc-950 border border-zinc-700 text-xs text-zinc-200 px-2 py-1.5 rounded-xl min-w-0 flex-1"
           />
         </div>
         <button
           type="button"
-          onClick={handleRequestClose}
+          onClick={() => (basket.length > 0 ? setConfirmClose(true) : onClose())}
           className="p-2 bg-zinc-800 border border-zinc-700 rounded-full text-zinc-200 shrink-0"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      <div className="grid grid-cols-5 gap-1 p-2 bg-zinc-900 border-b border-zinc-800 text-[11px]">
+      <div className="flex gap-1.5 px-3 py-2 bg-zinc-900 border-b border-zinc-800 overflow-x-auto no-scrollbar">
         {(
           [
             ['search', 'Ara', Search],
-            ['ai_search', 'AI Arama', Sparkles],
-            ['photo', 'Fotoğraf', Camera],
+            ['drinks', 'İçecek', Sparkles],
+            ['ai_search', 'AI', Sparkles],
+            ['photo', 'Foto', Camera],
             ['label', 'Etiket', Tag],
             ['quick', 'Kayıtlı', Bookmark]
           ] as const
@@ -619,12 +829,12 @@ export const FoodLogger: React.FC<Props> = ({
               setError('');
               setActiveEditor(null);
             }}
-            className={`flex flex-col items-center py-2 rounded-xl min-w-0 ${
-              mode === key ? 'bg-emerald-400 text-black font-bold' : 'text-zinc-400 hover:bg-zinc-800'
+            className={`flex items-center gap-1 px-3 py-1.5 rounded-full text-[11px] whitespace-nowrap shrink-0 ${
+              mode === key ? 'bg-emerald-400 text-black font-bold' : 'bg-zinc-800 text-zinc-300'
             }`}
           >
-            <Icon className="w-4 h-4 mb-1" />
-            <span className="truncate w-full text-center">{label}</span>
+            <Icon className="w-3.5 h-3.5" />
+            <span>{label}</span>
           </button>
         ))}
       </div>
@@ -638,7 +848,7 @@ export const FoodLogger: React.FC<Props> = ({
         {loading && (
           <div className="p-3 bg-zinc-900 border border-emerald-400/50 rounded-2xl flex items-center justify-between text-xs text-emerald-400">
             <span className="flex items-center gap-2 font-semibold">
-              <Loader2 className="w-4 h-4 animate-spin" /> İşleniyor...
+              <Loader2 className="w-4 h-4 animate-spin" /> Aranıyor...
             </span>
             <button
               type="button"
@@ -667,24 +877,22 @@ export const FoodLogger: React.FC<Props> = ({
         {activeEditor && (
           <div className="space-y-3 bg-zinc-900 p-4 rounded-2xl border border-emerald-400/60">
             <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-3 min-w-0">
-                <FoodThumb
-                  name={activeEditor.name}
-                  imageUrl={activeEditor.imageUrl}
-                  isLiquid={activeEditor.isLiquid}
-                />
-                <div className="min-w-0">
-                  <h3 className="font-bold text-white text-sm truncate">{activeEditor.name}</h3>
-                  <span className="text-[11px] text-emerald-400 font-semibold block">
-                    {formatPortion(
-                      activeEditor.quantity,
-                      activeEditor.unitName,
-                      activeEditor.grams,
-                      activeEditor.isLiquid
-                    )}{' '}
-                    • {activeEditor.kcal} kcal
-                  </span>
-                </div>
+              <div className="min-w-0">
+                <h3 className="font-bold text-white text-sm truncate">
+                  {activeEditor.name} {activeEditor.estimated ? '[tahmini]' : ''}
+                </h3>
+                <span className="text-[11px] text-emerald-400 font-semibold block">
+                  {formatPortion(
+                    activeEditor.quantity,
+                    activeEditor.unitName,
+                    activeEditor.grams,
+                    activeEditor.isLiquid
+                  )}{' '}
+                  •{' '}
+                  {activeEditor.missingNutrition
+                    ? 'değer yok'
+                    : `${activeEditor.kcal} kcal • P:${activeEditor.protein}g K:${activeEditor.carbs}g Y:${activeEditor.fat}g`}
+                </span>
               </div>
               <button
                 type="button"
@@ -749,9 +957,7 @@ export const FoodLogger: React.FC<Props> = ({
                 <select
                   value={activeEditor.unitName}
                   onChange={(e) =>
-                    setActiveEditor(
-                      computeBasketItem({ ...activeEditor, unitName: e.target.value })
-                    )
+                    setActiveEditor(computeBasketItem({ ...activeEditor, unitName: e.target.value }))
                   }
                   className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2.5 text-sm font-bold text-white"
                 >
@@ -764,119 +970,102 @@ export const FoodLogger: React.FC<Props> = ({
               </div>
             </div>
 
-            <div className="bg-zinc-950/80 border border-zinc-800 rounded-xl p-2.5 space-y-2 text-xs">
-              <div className="flex flex-wrap gap-4">
-                <label className="flex items-center gap-1.5 text-zinc-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(activeEditor.includeMilk)}
-                    onChange={(e) =>
-                      setActiveEditor(
-                        computeBasketItem({ ...activeEditor, includeMilk: e.target.checked })
-                      )
-                    }
-                    className="accent-emerald-400"
-                  />
-                  Süt / Sıvı eşliği
-                </label>
-                <label className="flex items-center gap-1.5 text-zinc-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={Boolean(activeEditor.includeOil)}
-                    onChange={(e) =>
-                      setActiveEditor(
-                        computeBasketItem({ ...activeEditor, includeOil: e.target.checked })
-                      )
-                    }
-                    className="accent-amber-400"
-                  />
-                  Yağ eşliği
-                </label>
-              </div>
-              {activeEditor.includeMilk && (
-                <div className="flex gap-2">
-                  <select
-                    value={activeEditor.milkType || 'lactose_free'}
-                    onChange={(e) =>
-                      setActiveEditor(
-                        computeBasketItem({ ...activeEditor, milkType: e.target.value })
-                      )
-                    }
-                    className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-white"
-                  >
-                    {Object.entries(MILK_PRESETS).map(([k, v]: any) => (
-                      <option key={k} value={k}>
-                        {v.label}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="number"
-                    value={activeEditor.milkVolumeMl ?? 200}
-                    onChange={(e) =>
-                      setActiveEditor(
-                        computeBasketItem({
-                          ...activeEditor,
-                          milkVolumeMl: Number(e.target.value) || 0
-                        })
-                      )
-                    }
-                    className="w-20 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-white text-center"
-                  />
+            {!activeEditor.isLiquid && (
+              <div className="bg-zinc-950/80 border border-zinc-800 rounded-xl p-2.5 space-y-2 text-xs">
+                <div className="flex flex-wrap gap-4">
+                  <label className="flex items-center gap-1.5 text-zinc-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(activeEditor.includeMilk)}
+                      onChange={(e) =>
+                        setActiveEditor(
+                          computeBasketItem({ ...activeEditor, includeMilk: e.target.checked })
+                        )
+                      }
+                      className="accent-emerald-400"
+                    />
+                    Süt eşliği
+                  </label>
+                  <label className="flex items-center gap-1.5 text-zinc-200 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(activeEditor.includeOil)}
+                      onChange={(e) =>
+                        setActiveEditor(
+                          computeBasketItem({ ...activeEditor, includeOil: e.target.checked })
+                        )
+                      }
+                      className="accent-amber-400"
+                    />
+                    Yağ eşliği
+                  </label>
                 </div>
-              )}
-              {activeEditor.includeOil && (
-                <div className="flex gap-2">
-                  <select
-                    value={activeEditor.oilType || 'olive_oil'}
-                    onChange={(e) =>
-                      setActiveEditor(
-                        computeBasketItem({ ...activeEditor, oilType: e.target.value as any })
-                      )
-                    }
-                    className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-white"
-                  >
-                    {Object.entries(OIL_PRESETS).map(([k, v]) => (
-                      <option key={k} value={k}>
-                        {v.label}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="number"
-                    value={activeEditor.oilGrams ?? 15}
-                    onChange={(e) =>
-                      setActiveEditor(
-                        computeBasketItem({
-                          ...activeEditor,
-                          oilGrams: Number(e.target.value) || 0
-                        })
-                      )
-                    }
-                    className="w-20 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-white text-center"
-                  />
-                </div>
-              )}
-            </div>
-
-            <div className="grid grid-cols-4 gap-1.5 text-center bg-zinc-950 rounded-xl p-2 text-xs">
-              <div>
-                <span className="text-[10px] text-zinc-400 block">Kcal</span>
-                <strong className="text-emerald-400">{activeEditor.kcal}</strong>
+                {activeEditor.includeMilk && (
+                  <div className="flex gap-2">
+                    <select
+                      value={activeEditor.milkType || 'lactose_free'}
+                      onChange={(e) =>
+                        setActiveEditor(
+                          computeBasketItem({ ...activeEditor, milkType: e.target.value })
+                        )
+                      }
+                      className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-white"
+                    >
+                      {Object.entries(MILK_PRESETS).map(([k, v]: any) => (
+                        <option key={k} value={k}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      value={activeEditor.milkVolumeMl ?? 200}
+                      onChange={(e) =>
+                        setActiveEditor(
+                          computeBasketItem({
+                            ...activeEditor,
+                            milkVolumeMl: Number(e.target.value) || 0
+                          })
+                        )
+                      }
+                      className="w-20 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-white text-center"
+                    />
+                  </div>
+                )}
+                {activeEditor.includeOil && (
+                  <div className="flex gap-2">
+                    <select
+                      value={activeEditor.oilType || 'olive_oil'}
+                      onChange={(e) =>
+                        setActiveEditor(
+                          computeBasketItem({ ...activeEditor, oilType: e.target.value as any })
+                        )
+                      }
+                      className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-white"
+                    >
+                      {Object.entries(OIL_PRESETS).map(([k, v]) => (
+                        <option key={k} value={k}>
+                          {v.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      value={activeEditor.oilGrams ?? 15}
+                      onChange={(e) =>
+                        setActiveEditor(
+                          computeBasketItem({
+                            ...activeEditor,
+                            oilGrams: Number(e.target.value) || 0
+                          })
+                        )
+                      }
+                      className="w-20 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-white text-center"
+                    />
+                  </div>
+                )}
               </div>
-              <div>
-                <span className="text-[10px] text-zinc-400 block">Protein</span>
-                <strong className="text-blue-400">{activeEditor.protein}g</strong>
-              </div>
-              <div>
-                <span className="text-[10px] text-zinc-400 block">Karb</span>
-                <strong className="text-amber-400">{activeEditor.carbs}g</strong>
-              </div>
-              <div>
-                <span className="text-[10px] text-zinc-400 block">Yağ</span>
-                <strong className="text-rose-400">{activeEditor.fat}g</strong>
-              </div>
-            </div>
+            )}
 
             <div className="flex gap-2">
               <button
@@ -891,7 +1080,7 @@ export const FoodLogger: React.FC<Props> = ({
                 onClick={() => addToBasketWithCheck(activeEditor)}
                 className="flex-[2] py-3 bg-emerald-400 text-black font-bold rounded-2xl text-sm flex items-center justify-center gap-2"
               >
-                <Plus className="w-4 h-4" /> Sepete Ekle
+                <Plus className="w-4 h-4" /> Öğüne ekle
               </button>
             </div>
           </div>
@@ -903,26 +1092,19 @@ export const FoodLogger: React.FC<Props> = ({
               <div className="relative flex-1 min-w-0">
                 <input
                   type="text"
-                  placeholder="En az 2 harf yaz (domates, cilek...)"
+                  placeholder="Besin ara (en az 2 harf)..."
                   value={searchQuery}
-                  onChange={(e) => {
-                    setSearchQuery(e.target.value);
-                    applyOfflineSearch(e.target.value);
-                  }}
-                  className="w-full bg-zinc-900 border border-zinc-700 rounded-2xl px-3.5 py-3 pr-10 text-sm text-white outline-none focus:border-emerald-400"
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full bg-zinc-900 border border-zinc-700 rounded-2xl px-4 py-3.5 pr-11 text-sm text-white outline-none focus:border-emerald-400"
                 />
                 <button
                   type="button"
                   onClick={() => toggleSpeech('search')}
-                  className={`absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-xl ${
+                  className={`absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 rounded-xl ${
                     recordingTarget === 'search' ? 'bg-red-500 text-white' : 'text-emerald-400'
                   }`}
                 >
-                  {recordingTarget === 'search' ? (
-                    <Square className="w-4 h-4" />
-                  ) : (
-                    <Mic className="w-4 h-4" />
-                  )}
+                  {recordingTarget === 'search' ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                 </button>
               </div>
               <button
@@ -932,45 +1114,129 @@ export const FoodLogger: React.FC<Props> = ({
                 Ara
               </button>
             </form>
-            {searchResults.map((item) => {
-              const inBasket = basketKeys.has(normalizeSearchText(item.name));
-              return (
-                <div
-                  key={item.id}
-                  className="p-3 bg-zinc-900 border border-zinc-800 rounded-2xl flex justify-between items-center gap-2"
+            {searchResults.map((item) => (
+              <div
+                key={item.id}
+                className="p-3 bg-zinc-900 border border-zinc-800 rounded-2xl flex justify-between items-center gap-2"
+              >
+                <button
+                  type="button"
+                  onClick={() => setActiveEditor(buildBasketItemFromRaw(item))}
+                  className="flex-1 text-left min-w-0"
                 >
+                  <div className="font-semibold text-sm text-white truncate">
+                    {cleanFoodName(item.name)}
+                  </div>
+                  <div className="text-xs text-zinc-400 truncate">
+                    {item.brand} • 100g: {item.per100g.kcal} kcal
+                  </div>
+                </button>
+                {basketKeys.has(normalizeSearchText(item.name)) && (
+                  <span className="text-[11px] font-bold text-emerald-400">✓ Eklendi</span>
+                )}
+              </div>
+            ))}
+            {recentFoods.length > 0 && (
+              <div className="space-y-2 pt-2">
+                <div className="text-xs font-bold text-zinc-400">Son ve Sık Yediklerim</div>
+                {recentFoods.slice(0, 6).map((rf) => (
                   <button
+                    key={rf.id}
                     type="button"
-                    onClick={() => setActiveEditor(buildBasketItemFromRaw(item))}
-                    className="flex-1 text-left flex items-center gap-3 min-w-0"
+                    onClick={() => setActiveEditor(buildBasketItemFromRaw(rf))}
+                    className="w-full p-3 bg-zinc-900/70 border border-zinc-800 rounded-2xl flex justify-between items-center text-left text-xs"
                   >
-                    <FoodThumb
-                      name={item.name}
-                      imageUrl={item.imageUrl}
-                      isLiquid={item.isLiquid}
-                    />
-                    <div className="min-w-0">
-                      <div className="font-semibold text-sm text-white truncate">
-                        {cleanFoodName(item.name)}
-                      </div>
-                      <div className="text-xs text-zinc-400 truncate">
-                        {item.brand} • 100{item.isLiquid ? 'ml' : 'g'}: {item.per100g.kcal} kcal
-                      </div>
-                    </div>
-                  </button>
-                  {inBasket && (
-                    <span className="text-[11px] font-bold text-emerald-400 shrink-0">
-                      ✓ Eklendi
+                    <span className="text-white font-medium truncate">{rf.name}</span>
+                    <span className="text-emerald-400 font-semibold shrink-0 ml-2">
+                      {rf.kcal} kcal
                     </span>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => void saveToCustom(item)}
-                    className="p-2 rounded-xl bg-zinc-950 border border-zinc-700 text-emerald-400 shrink-0"
-                  >
-                    <Star className="w-4 h-4" />
                   </button>
-                </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {mode === 'drinks' && (
+          <div className="space-y-3">
+            <form onSubmit={(e) => void handleDrinkSearch(e)} className="flex gap-2">
+              <input
+                type="text"
+                placeholder="kola zero, ayran, süt, türk kahvesi..."
+                value={drinkQuery}
+                onChange={(e) => {
+                  setDrinkQuery(e.target.value);
+                  setDrinkResults(searchDrinkCatalogInstant(e.target.value));
+                }}
+                className="flex-1 bg-zinc-900 border border-zinc-700 rounded-2xl px-4 py-3 text-sm text-white outline-none focus:border-sky-400"
+              />
+              <button
+                type="submit"
+                className="px-4 bg-sky-400 text-black font-bold rounded-2xl text-sm shrink-0"
+              >
+                Ara
+              </button>
+            </form>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                placeholder="Barkod no (OFF)"
+                value={drinkBarcode}
+                onChange={(e) => setDrinkBarcode(e.target.value)}
+                className="flex-1 bg-zinc-900 border border-zinc-700 rounded-2xl px-3 py-2 text-xs text-white"
+              />
+              <button
+                type="button"
+                onClick={() => void handleBarcodeLookup()}
+                className="px-3 py-2 bg-zinc-800 border border-zinc-700 rounded-2xl text-xs text-sky-300 font-bold"
+              >
+                Barkod Bul
+              </button>
+              <button
+                type="button"
+                onClick={() => setMode('label')}
+                className="px-3 py-2 bg-zinc-800 border border-zinc-700 rounded-2xl text-xs text-emerald-300 font-bold"
+              >
+                Etiketten ekle
+              </button>
+            </div>
+            {drinkResults.map((d: any) => {
+              const units = resolveDrinkUnits(d);
+              const defUnit = units.find((u: PortionUnit) => u.name === d.defaultUnitName) || units[3];
+              const hasPer100 = Boolean(d.per100ml);
+              const kcalPreview = hasPer100
+                ? d.per100ml.kcal === null
+                  ? 'değer yok'
+                  : `${Math.round((d.per100ml.kcal * defUnit.gramsOrMl) / 100)} kcal`
+                : 'ölçü seç';
+              return (
+                <button
+                  key={d.id}
+                  type="button"
+                  onClick={() =>
+                    setActiveEditor(
+                      buildBasketItemFromRaw({
+                        ...d,
+                        isLiquid: true,
+                        units,
+                        defaultUnitName: defUnit.name,
+                        defaultVolumeMl: defUnit.gramsOrMl,
+                        estimated: d.estimatedOnly
+                      })
+                    )
+                  }
+                  className="w-full p-3 bg-zinc-900 border border-zinc-800 rounded-2xl flex justify-between items-center text-left gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-sm text-white truncate">
+                      {d.name} {d.estimatedOnly ? '[tahmini]' : ''}
+                    </div>
+                    <div className="text-xs text-zinc-400 truncate">
+                      {defUnit.name} ({defUnit.gramsOrMl} ml) • {d.brand || 'Katalog'}
+                    </div>
+                  </div>
+                  <span className="text-xs font-bold text-sky-300 shrink-0">{kcalPreview}</span>
+                </button>
               );
             })}
           </div>
@@ -995,11 +1261,7 @@ export const FoodLogger: React.FC<Props> = ({
                     : 'bg-zinc-950 text-emerald-400 border-zinc-700'
                 }`}
               >
-                {recordingTarget === 'ai_search' ? (
-                  <Square className="w-4 h-4" />
-                ) : (
-                  <Mic className="w-4 h-4" />
-                )}
+                {recordingTarget === 'ai_search' ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
               </button>
             </div>
             <button
@@ -1022,8 +1284,7 @@ export const FoodLogger: React.FC<Props> = ({
                 >
                   <div className="font-semibold text-sm text-white truncate">{it.name}</div>
                   <div className="text-xs text-zinc-400">
-                    {formatPortion(it.quantity, it.unitName, it.grams, it.isLiquid)} • {it.kcal}{' '}
-                    kcal
+                    {formatPortion(it.quantity, it.unitName, it.grams, it.isLiquid)} • {it.kcal} kcal
                   </div>
                 </button>
                 {basketKeys.has(normalizeSearchText(it.name)) && (
@@ -1061,8 +1322,7 @@ export const FoodLogger: React.FC<Props> = ({
                   >
                     <div className="font-semibold text-sm text-white truncate">{it.name}</div>
                     <div className="text-xs text-zinc-400">
-                      {formatPortion(it.quantity, it.unitName, it.grams, it.isLiquid)} • {it.kcal}{' '}
-                      kcal
+                      {formatPortion(it.quantity, it.unitName, it.grams, it.isLiquid)} • {it.kcal} kcal
                     </div>
                   </button>
                   <span
@@ -1083,7 +1343,7 @@ export const FoodLogger: React.FC<Props> = ({
             {!pendingLabel ? (
               <label className="block border-2 border-dashed border-zinc-700 rounded-2xl p-8 bg-zinc-900 text-center cursor-pointer hover:border-emerald-400">
                 <Tag className="w-10 h-10 text-emerald-400 mx-auto mb-2" />
-                <span className="font-semibold text-sm text-white block">Etiket Fotoğrafı Seç</span>
+                <span className="font-semibold text-sm text-white block">Etiketten ekle (Fotoğraf Seç)</span>
                 <input
                   type="file"
                   accept="image/*"
@@ -1111,12 +1371,14 @@ export const FoodLogger: React.FC<Props> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      addToBasketWithCheck(buildBasketItemFromRaw(pendingLabel));
+                      const item = buildBasketItemFromRaw(pendingLabel);
+                      void saveToCustom(item);
+                      addToBasketWithCheck(item);
                       setPendingLabel(null);
                     }}
                     className="flex-[2] py-3 bg-emerald-400 text-black font-bold rounded-2xl text-sm"
                   >
-                    Sepete Ekle
+                    Kalıcı Kaydet ve Öğüne ekle
                   </button>
                 </div>
               </div>
@@ -1184,7 +1446,7 @@ export const FoodLogger: React.FC<Props> = ({
                       }}
                       className="px-3 py-1.5 bg-emerald-400 text-black font-bold rounded-xl text-xs"
                     >
-                      Sepete Al
+                      Öğüne ekle
                     </button>
                   </div>
                   {open && (
@@ -1199,8 +1461,7 @@ export const FoodLogger: React.FC<Props> = ({
                             onClick={() => setActiveEditor(it)}
                             className="text-left text-zinc-200 truncate flex-1"
                           >
-                            {it.name} •{' '}
-                            {formatPortion(it.quantity, it.unitName, it.grams, it.isLiquid)}
+                            {it.name} • {formatPortion(it.quantity, it.unitName, it.grams, it.isLiquid)}
                           </button>
                           <button
                             type="button"
@@ -1232,12 +1493,35 @@ export const FoodLogger: React.FC<Props> = ({
             {existingMealLogs.map((ex) => (
               <div
                 key={ex.id}
-                className="flex justify-between items-center text-xs bg-zinc-950 px-3 py-2 rounded-xl"
+                className="flex justify-between items-center gap-2 text-xs bg-zinc-950 px-3 py-2 rounded-xl"
               >
-                <span className="text-zinc-200 truncate">{ex.name}</span>
-                <span className="text-emerald-400 font-semibold shrink-0 ml-2">
-                  {ex.kcal} kcal
-                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="text-zinc-200 truncate">{ex.name}</div>
+                  <div className="text-emerald-400 font-semibold">{ex.kcal} kcal</div>
+                </div>
+                <div className="flex items-center gap-1 shrink-0">
+                  {onEditExistingLog && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onClose();
+                        onEditExistingLog(ex);
+                      }}
+                      className="p-1.5 text-zinc-300 hover:text-emerald-400"
+                    >
+                      <Edit3 className="w-4 h-4" />
+                    </button>
+                  )}
+                  {onDeleteExistingLog && (
+                    <button
+                      type="button"
+                      onClick={() => void onDeleteExistingLog(ex.id)}
+                      className="p-1.5 text-rose-400"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  )}
+                </div>
               </div>
             ))}
           </section>
@@ -1303,10 +1587,10 @@ export const FoodLogger: React.FC<Props> = ({
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="bg-zinc-900 border border-amber-500/60 rounded-2xl p-4 max-w-sm w-full space-y-3 text-xs">
             <div className="flex items-center gap-2 font-bold text-amber-300">
-              <AlertTriangle className="w-4 h-4" /> Aynı ürün sepette var
+              <AlertTriangle className="w-4 h-4" /> Aynı ürün eklenecek
             </div>
             <p className="text-zinc-300">
-              &quot;{duplicateWarning.item.name}&quot; zaten sepette. Yine de eklemek istiyor musun?
+              &quot;{duplicateWarning.item.name}&quot; zaten eklendi. Yine de eklemek istiyor musun?
             </p>
             <div className="flex gap-2">
               <button
@@ -1331,12 +1615,8 @@ export const FoodLogger: React.FC<Props> = ({
       {confirmClose && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="bg-zinc-900 border border-zinc-700 rounded-2xl p-4 max-w-sm w-full space-y-3 text-xs">
-            <div className="font-bold text-white">
-              Kaydedilmemiş sepet var ({basket.length} ürün)
-            </div>
-            <p className="text-zinc-400">
-              Ekranı kapatırsan sepetteki ürünler silinir. Devam edilsin mi?
-            </p>
+            <div className="font-bold text-white">Kaydedilmemiş ürünler var ({basket.length})</div>
+            <p className="text-zinc-400">Ekranı kapatırsan eklenmemiş ürünler silinir.</p>
             <div className="flex gap-2">
               <button
                 type="button"
