@@ -12,7 +12,9 @@ import {
   Copy,
   Trash2,
   BookmarkPlus,
-  Minus
+  Minus,
+  Edit3,
+  Check
 } from 'lucide-react';
 import {
   UserProfile,
@@ -43,13 +45,11 @@ function addDays(dateStr: string, delta: number): string {
   return formatDate(dt);
 }
 
-// Mifflin-St Jeor BMR + Günlük Aktivite (Spor kalorisi hariç taban harcama)
 function calculateBaseTdee(p: UserProfile): number {
   const bmr =
     p.gender === 'male'
       ? 10 * p.weightKg + 6.25 * p.heightCm - 5 * p.age + 5
       : 10 * p.weightKg + 6.25 * p.heightCm - 5 * p.age - 161;
-
   const mult: Record<UserProfile['activityLevel'], number> = {
     sedentary: 1.2,
     light: 1.35,
@@ -69,11 +69,9 @@ export default function App() {
   const [liquidLogs, setLiquidLogs] = useState<LiquidLogEntry[]>([]);
   const [workouts, setWorkouts] = useState<WorkoutEntry[]>([]);
 
-  // Yemek Ekleme Modalı
   const [loggerMeal, setLoggerMeal] = useState<MealType | null>(null);
-  const [extraMeals, setExtraMeals] = useState<string[]>([]);
+  const [editingEntry, setEditingEntry] = useState<FoodLogEntry | null>(null);
 
-  // Su dışı içecek & serbest ml formu
   const [showOtherDrinkForm, setShowOtherDrinkForm] = useState(false);
   const [drinkName, setDrinkName] = useState('');
   const [drinkMl, setDrinkMl] = useState('250');
@@ -100,7 +98,6 @@ export default function App() {
     setWorkouts(wouts);
   }
 
-  // Hesaplamalar (İki kez sayım önlenmiştir)
   const consumedKcal = Math.round(foodLogs.reduce((s, x) => s + x.kcal, 0));
   const consumedProtein = Math.round(foodLogs.reduce((s, x) => s + x.protein, 0) * 10) / 10;
   const consumedCarbs = Math.round(foodLogs.reduce((s, x) => s + x.carbs, 0) * 10) / 10;
@@ -114,26 +111,8 @@ export default function App() {
   const targetKcal = profile.customCalorieTarget || totalBurnedKcal;
   const remainingKcal = targetKcal - consumedKcal;
 
-  const targetProtein =
-    profile.customCalorieTarget && profile.customCalorieTarget > 0
-      ? stats.proteinGrams
-      : Math.round((targetKcal * (profile.macroRatios.proteinPct / 100)) / 4);
-  const targetCarbs =
-    profile.customCalorieTarget && profile.customCalorieTarget > 0
-      ? stats.carbsGrams
-      : Math.round((targetKcal * (profile.macroRatios.carbsPct / 100)) / 4);
-  const targetFat =
-    profile.customCalorieTarget && profile.customCalorieTarget > 0
-      ? stats.fatGrams
-      : Math.round((targetKcal * (profile.macroRatios.fatPct / 100)) / 9);
-
-  // Sıvı Takibi
-  const waterMl = liquidLogs
-    .filter((l) => l.type === 'water')
-    .reduce((s, x) => s + x.volumeMl, 0);
-  const otherLiquidMl = liquidLogs
-    .filter((l) => l.type === 'other')
-    .reduce((s, x) => s + x.volumeMl, 0);
+  const waterMl = liquidLogs.filter((l) => l.type === 'water').reduce((s, x) => s + x.volumeMl, 0);
+  const otherLiquidMl = liquidLogs.filter((l) => l.type === 'other').reduce((s, x) => s + x.volumeMl, 0);
 
   async function addWater(ml: number) {
     if (!ml) return;
@@ -154,13 +133,10 @@ export default function App() {
 
   async function subtractWater(ml: number) {
     const amount = Math.abs(ml);
-    if (!amount) return;
-    const waterEntries = liquidLogs
+    const latest = liquidLogs
       .filter((l) => l.type === 'water' && l.volumeMl > 0)
-      .sort((a, b) => b.timestamp - a.timestamp);
-    if (waterEntries.length === 0) return;
-
-    const latest = waterEntries[0];
+      .sort((a, b) => b.timestamp - a.timestamp)[0];
+    if (!latest) return;
     await dbService.adjustLiquidVolume(latest.id, -amount);
     await refreshAll();
   }
@@ -168,27 +144,20 @@ export default function App() {
   async function addOtherDrink(e: React.FormEvent) {
     e.preventDefault();
     if (!drinkName.trim()) return;
-    const vol = Math.max(1, Number(drinkMl) || 200);
-    const kcal = Math.max(0, Number(drinkKcal) || 0);
-    const protein = Math.max(0, Number(drinkProtein) || 0);
-    const carbs = Math.max(0, Number(drinkCarbs) || 0);
-    const fat = Math.max(0, Number(drinkFat) || 0);
-
     await dbService.addLiquidLog({
       id: crypto.randomUUID(),
       date: selectedDate,
       type: 'other',
       name: drinkName.trim(),
-      volumeMl: vol,
-      kcal,
-      protein,
-      carbs,
-      fat,
+      volumeMl: Math.max(1, Number(drinkMl) || 200),
+      kcal: Math.max(0, Number(drinkKcal) || 0),
+      protein: Math.max(0, Number(drinkProtein) || 0),
+      carbs: Math.max(0, Number(drinkCarbs) || 0),
+      fat: Math.max(0, Number(drinkFat) || 0),
       source: 'AI Tahmini',
       timestamp: Date.now()
     });
     setDrinkName('');
-    setDrinkMl('250');
     setDrinkKcal('0');
     setDrinkProtein('0');
     setDrinkCarbs('0');
@@ -198,63 +167,52 @@ export default function App() {
   }
 
   async function handleCopyYesterday() {
-    const yesterday = addDays(selectedDate, -1);
-    const count = await dbService.copyYesterdayFood(yesterday, selectedDate);
-    if (count === 0) {
-      alert('Dün için kayıtlı yemek bulunamadı.');
-    } else {
-      await refreshAll();
-    }
+    const count = await dbService.copyYesterdayFood(addDays(selectedDate, -1), selectedDate);
+    if (count === 0) alert('Dün için kayıtlı yemek bulunamadı.');
+    else await refreshAll();
   }
 
   async function saveMealAsTemplate(mealName: MealType, items: FoodLogEntry[]) {
     if (items.length === 0) return;
-    const title = prompt(`${mealName} öğünü hangi isimle kaydedilsin?`, `${mealName} Menüm`);
+    const title = prompt(`${mealName} hangi isimle kaydedilsin?`, `${mealName} Menüm`);
     if (!title) return;
     await dbService.saveMealTemplate({
       id: crypto.randomUUID(),
       name: title,
       items: items.map(({ id, date, meal, timestamp, ...rest }) => rest)
     });
-    alert('Öğün kaydedildi! "Kayıtlı" sekmesinden tek dokunuşla ekleyebilirsin.');
+    alert('Öğün kaydedildi.');
   }
 
-  function addNextMealSection() {
-    const existing = new Set<string>([
-      ...DEFAULT_MEAL_OPTIONS,
-      ...extraMeals,
-      ...foodLogs.map((f) => f.meal)
-    ]);
-    for (let i = 1; i <= 16; i++) {
-      const candidate = `Öğün ${i}`;
-      if (!existing.has(candidate)) {
-        setExtraMeals((prev) => [...prev, candidate]);
-        setLoggerMeal(candidate);
-        return;
-      }
-    }
+  async function saveEditedEntry() {
+    if (!editingEntry) return;
+    await dbService.addFoodLog(editingEntry);
+    setEditingEntry(null);
+    await refreshAll();
   }
 
-  const meals: MealType[] = Array.from(
-    new Set<string>([
-      ...DEFAULT_MEAL_OPTIONS,
-      ...extraMeals,
-      ...foodLogs.map((f) => f.meal)
-    ])
-  );
+  function addNewMealPrompt() {
+    const existing = new Set(foodLogs.map((f) => f.meal));
+    const nextDefault =
+      ['Öğün 1', 'Öğün 2', 'Öğün 3', 'Öğün 4', 'Öğün 5', 'Öğün 6', 'Öğün 7', 'Öğün 8'].find(
+        (m) => !existing.has(m)
+      ) || `Öğün ${existing.size + 1}`;
+    setLoggerMeal(nextDefault);
+  }
+
+  // Boş kutular görünmez: yalnızca kaydı olan öğünler listelenir
+  const activeMeals: MealType[] = Array.from(new Set(foodLogs.map((f) => f.meal)));
 
   return (
     <div className="min-h-screen bg-bg text-zinc-100 flex flex-col max-w-md mx-auto">
-      {/* Üst Tarih Çubuğu */}
       <header className="pt-safe px-4 pb-3 bg-card border-b border-border sticky top-0 z-20 flex items-center justify-between">
         <button
           type="button"
           onClick={() => setSelectedDate(addDays(selectedDate, -1))}
-          className="p-2 bg-zinc-900 rounded-xl text-zinc-300 active:scale-95"
+          className="p-2 bg-zinc-900 rounded-xl text-zinc-300"
         >
           <ChevronLeft className="w-5 h-5" />
         </button>
-
         <div className="text-center">
           <input
             type="date"
@@ -263,24 +221,21 @@ export default function App() {
             className="bg-transparent font-bold text-white text-sm text-center outline-none"
           />
           <div className="text-[11px] text-zinc-400">
-            {selectedDate === formatDate(new Date()) ? 'Bugün' : 'Geçmiş / Planlanan Gün'}
+            {selectedDate === formatDate(new Date()) ? 'Bugün' : 'Geçmiş / Plan'}
           </div>
         </div>
-
         <button
           type="button"
           onClick={() => setSelectedDate(addDays(selectedDate, 1))}
-          className="p-2 bg-zinc-900 rounded-xl text-zinc-300 active:scale-95"
+          className="p-2 bg-zinc-900 rounded-xl text-zinc-300"
         >
           <ChevronRight className="w-5 h-5" />
         </button>
       </header>
 
-      {/* Ana İçerik Alanı */}
       <main className="flex-1 p-4 pb-24 space-y-4">
         {tab === 'diary' && (
           <>
-            {/* Günlük Kalori & Makro Özeti */}
             <section className="bg-card border border-border rounded-2xl p-4 space-y-4">
               <div className="grid grid-cols-3 text-center items-center">
                 <div>
@@ -288,16 +243,10 @@ export default function App() {
                   <div className="text-[11px] text-zinc-400">Alınan</div>
                 </div>
                 <div className="border-x border-zinc-800 px-2">
-                  <div
-                    className={`text-2xl font-black ${
-                      remainingKcal >= 0 ? 'text-accent' : 'text-rose-400'
-                    }`}
-                  >
+                  <div className={`text-2xl font-black ${remainingKcal >= 0 ? 'text-accent' : 'text-rose-400'}`}>
                     {remainingKcal}
                   </div>
-                  <div className="text-[11px] text-zinc-400">
-                    {remainingKcal >= 0 ? 'Kalan Kcal' : 'Aşılan Kcal'}
-                  </div>
+                  <div className="text-[11px] text-zinc-400">Kalan Kcal</div>
                 </div>
                 <div>
                   <div className="text-lg font-extrabold text-amber-400">{totalBurnedKcal}</div>
@@ -307,78 +256,61 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Makro Barları */}
-              <div className="grid grid-cols-3 gap-2.5 pt-1">
+              <div className="grid grid-cols-3 gap-2.5 text-[11px]">
                 <div>
-                  <div className="flex justify-between text-[11px] mb-1">
-                    <span className="text-blue-400 font-semibold">Protein</span>
-                    <span className="text-zinc-300">
-                      {consumedProtein}/{targetProtein}g
-                    </span>
-                  </div>
-                  <div className="h-2 bg-zinc-900 rounded-full overflow-hidden">
+                  <span className="text-blue-400 font-semibold block">
+                    Protein {consumedProtein}/{stats.proteinGrams}g
+                  </span>
+                  <div className="h-2 bg-zinc-900 rounded-full overflow-hidden mt-1">
                     <div
-                      className="h-full bg-blue-500 rounded-full"
-                      style={{
-                        width: `${Math.min(100, (consumedProtein / (targetProtein || 1)) * 100)}%`
-                      }}
+                      className="h-full bg-blue-500"
+                      style={{ width: `${Math.min(100, (consumedProtein / (stats.proteinGrams || 1)) * 100)}%` }}
                     />
                   </div>
                 </div>
                 <div>
-                  <div className="flex justify-between text-[11px] mb-1">
-                    <span className="text-amber-400 font-semibold">Karb</span>
-                    <span className="text-zinc-300">
-                      {consumedCarbs}/{targetCarbs}g
-                    </span>
-                  </div>
-                  <div className="h-2 bg-zinc-900 rounded-full overflow-hidden">
+                  <span className="text-amber-400 font-semibold block">
+                    Karb {consumedCarbs}/{stats.carbsGrams}g
+                  </span>
+                  <div className="h-2 bg-zinc-900 rounded-full overflow-hidden mt-1">
                     <div
-                      className="h-full bg-amber-500 rounded-full"
-                      style={{
-                        width: `${Math.min(100, (consumedCarbs / (targetCarbs || 1)) * 100)}%`
-                      }}
+                      className="h-full bg-amber-500"
+                      style={{ width: `${Math.min(100, (consumedCarbs / (stats.carbsGrams || 1)) * 100)}%` }}
                     />
                   </div>
                 </div>
                 <div>
-                  <div className="flex justify-between text-[11px] mb-1">
-                    <span className="text-rose-400 font-semibold">Yağ</span>
-                    <span className="text-zinc-300">
-                      {consumedFat}/{targetFat}g
-                    </span>
-                  </div>
-                  <div className="h-2 bg-zinc-900 rounded-full overflow-hidden">
+                  <span className="text-rose-400 font-semibold block">
+                    Yağ {consumedFat}/{stats.fatGrams}g
+                  </span>
+                  <div className="h-2 bg-zinc-900 rounded-full overflow-hidden mt-1">
                     <div
-                      className="h-full bg-rose-500 rounded-full"
-                      style={{
-                        width: `${Math.min(100, (consumedFat / (targetFat || 1)) * 100)}%`
-                      }}
+                      className="h-full bg-rose-500"
+                      style={{ width: `${Math.min(100, (consumedFat / (stats.fatGrams || 1)) * 100)}%` }}
                     />
                   </div>
                 </div>
               </div>
 
-              {/* Dünü Kopyala & Yeni Öğün Ekle */}
-              <div className="flex justify-between items-center pt-1 gap-2">
+              <div className="flex justify-between items-center gap-2">
                 <button
                   type="button"
-                  onClick={addNextMealSection}
-                  className="text-xs text-accent bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 px-3 py-1.5 rounded-lg flex items-center gap-1.5 font-semibold"
+                  onClick={addNewMealPrompt}
+                  className="flex-1 py-2.5 bg-accent text-black font-bold rounded-xl text-xs flex items-center justify-center gap-1.5"
                 >
-                  <Plus className="w-3.5 h-3.5" /> Yeni Öğün Ekle
+                  <Plus className="w-4 h-4" /> Öğün Ekle
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleCopyYesterday()}
-                  className="text-xs text-zinc-300 bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 px-3 py-1.5 rounded-lg flex items-center gap-1.5"
+                  className="px-3 py-2.5 text-xs text-zinc-300 bg-zinc-900 border border-zinc-700 rounded-xl flex items-center gap-1.5"
                 >
                   <Copy className="w-3.5 h-3.5 text-accent" /> Dünü Kopyala
                 </button>
               </div>
             </section>
 
-            {/* Ayrı Sıvı Takibi Bölümü */}
+            {/* Sıvı Takibi */}
             <section className="bg-card border border-border rounded-2xl p-4 space-y-3">
               <div className="flex justify-between items-center">
                 <div className="flex items-center gap-2">
@@ -388,7 +320,7 @@ export default function App() {
                       Su: {(waterMl / 1000).toFixed(2)} / {profile.waterGoalLiters} L
                     </div>
                     <div className="text-[11px] text-zinc-400">
-                      Su Dışı Sıvılar: {(otherLiquidMl / 1000).toFixed(2)} L (Öğünlerle senkronlu)
+                      Diğer Sıvılar: {(otherLiquidMl / 1000).toFixed(2)} L
                     </div>
                   </div>
                 </div>
@@ -407,7 +339,7 @@ export default function App() {
                     key={ml}
                     type="button"
                     onClick={() => void addWater(ml)}
-                    className="py-2 bg-sky-950/60 hover:bg-sky-900/60 border border-sky-800/60 text-sky-300 rounded-xl text-xs font-bold"
+                    className="py-2 bg-sky-950/60 border border-sky-800/60 text-sky-300 rounded-xl text-xs font-bold"
                   >
                     +{ml}
                   </button>
@@ -415,52 +347,47 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void subtractWater(50)}
-                  className="py-2 bg-rose-950/60 hover:bg-rose-900/60 border border-rose-800/60 text-rose-300 rounded-xl text-xs font-bold flex items-center justify-center gap-0.5"
+                  className="py-2 bg-rose-950/60 border border-rose-800/60 text-rose-300 rounded-xl text-xs font-bold flex items-center justify-center gap-0.5"
                 >
                   <Minus className="w-3 h-3" /> 50
                 </button>
                 <button
                   type="button"
                   onClick={() => void subtractWater(100)}
-                  className="py-2 bg-rose-950/60 hover:bg-rose-900/60 border border-rose-800/60 text-rose-300 rounded-xl text-xs font-bold flex items-center justify-center gap-0.5"
+                  className="py-2 bg-rose-950/60 border border-rose-800/60 text-rose-300 rounded-xl text-xs font-bold flex items-center justify-center gap-0.5"
                 >
                   <Minus className="w-3 h-3" /> 100
                 </button>
               </div>
 
-              {/* Serbest ml Su Ekle / Eksilt */}
-              <div className="flex gap-2 items-center">
+              <div className="flex gap-2">
                 <input
                   type="number"
                   value={customWaterMl}
                   onChange={(e) => setCustomWaterMl(e.target.value)}
-                  placeholder="ml (örn. 50)"
-                  className="flex-1 bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-1.5 text-xs text-white outline-none focus:border-sky-400"
+                  className="flex-1 bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-1.5 text-xs text-white"
                 />
                 <button
                   type="button"
                   onClick={() => void addWater(Math.max(1, Number(customWaterMl) || 50))}
                   className="px-3 py-1.5 bg-sky-500 text-black font-bold rounded-xl text-xs"
                 >
-                  + ml Ekle
+                  + ml
                 </button>
                 <button
                   type="button"
                   onClick={() => void subtractWater(Math.max(1, Number(customWaterMl) || 50))}
                   className="px-3 py-1.5 bg-zinc-800 text-rose-300 border border-zinc-700 font-bold rounded-xl text-xs"
                 >
-                  - ml Azalt
+                  - ml
                 </button>
               </div>
 
               {showOtherDrinkForm && (
-                <form
-                  onSubmit={(e) => void addOtherDrink(e)}
-                  className="bg-zinc-900 p-3 rounded-xl space-y-2 border border-zinc-800"
-                >
+                <form onSubmit={(e) => void addOtherDrink(e)} className="bg-zinc-900 p-3 rounded-xl space-y-2">
                   <input
                     type="text"
-                    placeholder="İçecek adı (ör. Laktozsuz Süt, Ayran, Latte)"
+                    placeholder="İçecek adı"
                     value={drinkName}
                     onChange={(e) => setDrinkName(e.target.value)}
                     className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-2 text-xs text-white"
@@ -468,14 +395,14 @@ export default function App() {
                   <div className="grid grid-cols-2 gap-2">
                     <input
                       type="number"
-                      placeholder="Miktar (ml)"
+                      placeholder="ml"
                       value={drinkMl}
                       onChange={(e) => setDrinkMl(e.target.value)}
                       className="bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-2 text-xs text-white"
                     />
                     <input
                       type="number"
-                      placeholder="Kalori (kcal)"
+                      placeholder="kcal"
                       value={drinkKcal}
                       onChange={(e) => setDrinkKcal(e.target.value)}
                       className="bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-2 text-xs text-white"
@@ -485,7 +412,7 @@ export default function App() {
                     <input
                       type="number"
                       step="0.1"
-                      placeholder="Protein (g)"
+                      placeholder="P"
                       value={drinkProtein}
                       onChange={(e) => setDrinkProtein(e.target.value)}
                       className="bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1.5 text-xs text-white"
@@ -493,7 +420,7 @@ export default function App() {
                     <input
                       type="number"
                       step="0.1"
-                      placeholder="Karb (g)"
+                      placeholder="K"
                       value={drinkCarbs}
                       onChange={(e) => setDrinkCarbs(e.target.value)}
                       className="bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1.5 text-xs text-white"
@@ -501,38 +428,33 @@ export default function App() {
                     <input
                       type="number"
                       step="0.1"
-                      placeholder="Yağ (g)"
+                      placeholder="Y"
                       value={drinkFat}
                       onChange={(e) => setDrinkFat(e.target.value)}
                       className="bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1.5 text-xs text-white"
                     />
                   </div>
-                  <button
-                    type="submit"
-                    className="w-full py-2 bg-accent text-black font-bold rounded-lg text-xs"
-                  >
+                  <button type="submit" className="w-full py-2 bg-accent text-black font-bold rounded-lg text-xs">
                     Sıvıyı Kaydet
                   </button>
                 </form>
               )}
 
               {liquidLogs.length > 0 && (
-                <div className="flex flex-wrap gap-1.5 pt-1">
+                <div className="flex flex-wrap gap-1.5">
                   {liquidLogs.map((l) => (
                     <span
                       key={l.id}
                       className="inline-flex items-center gap-1.5 text-[11px] bg-zinc-900 border border-zinc-800 px-2.5 py-1 rounded-full text-zinc-300"
                     >
-                      {l.name} ({l.volumeMl}ml
-                      {l.kcal > 0 ? ` • ${l.kcal} kcal P:${l.protein}g` : ''})
+                      {l.name} ({l.volumeMl}ml{l.kcal > 0 ? ` • ${l.kcal} kcal` : ''})
                       <button
                         type="button"
                         onClick={async () => {
                           await dbService.adjustLiquidVolume(l.id, -50);
                           await refreshAll();
                         }}
-                        title="50ml azalt"
-                        className="text-amber-400 hover:text-amber-300 font-bold"
+                        className="text-amber-400 font-bold"
                       >
                         -50
                       </button>
@@ -552,71 +474,62 @@ export default function App() {
               )}
             </section>
 
-            {/* Esnek Öğün Listesi (3 öğün zorunluluğu yok) */}
-            {meals.map((mealName) => {
+            {/* Ön İzleme Kartlı Öğünler (Yalnızca Eklenen Öğünler) */}
+            {activeMeals.map((mealName) => {
               const items = foodLogs.filter((f) => f.meal === mealName);
               const mealKcal = Math.round(items.reduce((s, x) => s + x.kcal, 0));
+              const mealP = Math.round(items.reduce((s, x) => s + x.protein, 0) * 10) / 10;
+              const mealC = Math.round(items.reduce((s, x) => s + x.carbs, 0) * 10) / 10;
+              const mealF = Math.round(items.reduce((s, x) => s + x.fat, 0) * 10) / 10;
 
               return (
-                <section
-                  key={mealName}
-                  className="bg-card border border-border rounded-2xl overflow-hidden"
-                >
-                  <div className="px-4 py-3 bg-zinc-900/60 border-b border-border flex justify-between items-center">
-                    <div>
+                <section key={mealName} className="bg-card border border-border rounded-2xl overflow-hidden">
+                  <div className="px-4 py-3 bg-zinc-900/60 border-b border-border flex justify-between items-start gap-2">
+                    <div className="min-w-0">
                       <h3 className="font-bold text-sm text-white">{mealName}</h3>
-                      <span className="text-xs text-zinc-400">{mealKcal} kcal</span>
+                      <div className="text-xs text-emerald-400 font-semibold">
+                        {mealKcal} kcal • P:{mealP}g K:{mealC}g Y:{mealF}g
+                      </div>
+                      <div className="text-[11px] text-zinc-400 truncate mt-0.5">
+                        {items.map((i) => `${i.name} (${i.grams}g)`).join(', ')}
+                      </div>
                     </div>
-                    <div className="flex items-center gap-2">
-                      {items.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => void saveMealAsTemplate(mealName, items)}
-                          title="Bu öğünü şablon olarak kaydet"
-                          className="p-2 bg-zinc-800 text-zinc-300 rounded-xl"
-                        >
-                          <BookmarkPlus className="w-4 h-4" />
-                        </button>
-                      )}
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void saveMealAsTemplate(mealName, items)}
+                        className="p-2 bg-zinc-800 text-zinc-300 rounded-xl"
+                      >
+                        <BookmarkPlus className="w-4 h-4" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => setLoggerMeal(mealName)}
-                        className="px-3 py-1.5 bg-accent text-black font-bold rounded-xl text-xs flex items-center gap-1"
+                        className="px-2.5 py-1.5 bg-accent text-black font-bold rounded-xl text-xs flex items-center gap-1"
                       >
-                        <Plus className="w-4 h-4" /> Ekle
+                        <Plus className="w-3.5 h-3.5" /> Ekle
                       </button>
                     </div>
                   </div>
 
-                  {items.length > 0 && (
-                    <div className="divide-y divide-zinc-800/70">
-                      {items.map((item) => (
-                        <div key={item.id} className="p-3.5 flex justify-between items-center gap-2">
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <span className="font-medium text-sm text-white truncate">
-                                {item.name}
-                              </span>
-                              {item.cookingState === 'raw' && (
-                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-950 text-amber-300 shrink-0">
-                                  Çiğ
-                                </span>
-                              )}
-                              {item.cookingState === 'cooked' && (
-                                <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 shrink-0">
-                                  Pişmiş
-                                </span>
-                              )}
-                              <span className="text-[9px] px-1.5 py-0.5 rounded bg-zinc-800 text-zinc-400 shrink-0">
-                                {item.source}
-                              </span>
-                            </div>
-                            <div className="text-xs text-zinc-400 mt-0.5">
-                              {item.grams}g •{' '}
-                              <strong className="text-emerald-400">{item.kcal} kcal</strong> (P:
-                              {item.protein}g K:{item.carbs}g Y:{item.fat}g)
-                            </div>
+                  <div className="divide-y divide-zinc-800/70">
+                    {items.map((item) => (
+                      <div key={item.id} className="p-3 flex justify-between items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="font-medium text-sm text-white truncate">{item.name}</div>
+                          <div className="text-xs text-zinc-400">
+                            {item.grams}g • <strong className="text-emerald-400">{item.kcal} kcal</strong> (P:{item.protein}g K:{item.carbs}g Y:{item.fat}g)
                           </div>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => setEditingEntry(item)}
+                            className="p-1.5 text-zinc-400 hover:text-accent"
+                            title="Düzenle"
+                          >
+                            <Edit3 className="w-4 h-4" />
+                          </button>
                           <button
                             type="button"
                             onClick={async () => {
@@ -628,9 +541,9 @@ export default function App() {
                             <Trash2 className="w-4 h-4" />
                           </button>
                         </div>
-                      ))}
-                    </div>
-                  )}
+                      </div>
+                    ))}
+                  </div>
                 </section>
               );
             })}
@@ -638,70 +551,97 @@ export default function App() {
         )}
 
         {tab === 'workout' && (
-          <WorkoutLogger
-            date={selectedDate}
-            userWeightKg={profile.weightKg}
-            workouts={workouts}
-            onChanged={() => void refreshAll()}
-          />
+          <WorkoutLogger date={selectedDate} userWeightKg={profile.weightKg} workouts={workouts} onChanged={() => void refreshAll()} />
         )}
-
-        {tab === 'progress' && (
-          <ProgressView date={selectedDate} onProfileWeightUpdated={() => void refreshAll()} />
-        )}
-
-        {tab === 'settings' && (
-          <SettingsView profile={profile} tdee={baseTdee} onUpdated={() => void refreshAll()} />
-        )}
+        {tab === 'progress' && <ProgressView date={selectedDate} onProfileWeightUpdated={() => void refreshAll()} />}
+        {tab === 'settings' && <SettingsView profile={profile} tdee={baseTdee} onUpdated={() => void refreshAll()} />}
       </main>
 
-      {/* Alt Navigasyon Çubuğu */}
+      {/* Kayıtlı Öğün Gramaj/Makro Düzenleme Modalı */}
+      {editingEntry && (
+        <div className="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4">
+          <div className="bg-card border border-border rounded-2xl p-4 w-full max-w-sm space-y-3">
+            <h3 className="font-bold text-sm text-white">Kaydı Düzenle</h3>
+            <input
+              type="text"
+              value={editingEntry.name}
+              onChange={(e) => setEditingEntry({ ...editingEntry, name: e.target.value })}
+              className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-sm text-white"
+            />
+            <div className="grid grid-cols-2 gap-2 text-xs">
+              <div>
+                <label className="text-zinc-400 block mb-1">Gram / ml</label>
+                <input
+                  type="number"
+                  value={editingEntry.grams}
+                  onChange={(e) => {
+                    const nextG = Math.max(0, Number(e.target.value) || 0);
+                    const ratio = editingEntry.grams > 0 ? nextG / editingEntry.grams : 1;
+                    setEditingEntry({
+                      ...editingEntry,
+                      grams: nextG,
+                      kcal: Math.round(editingEntry.kcal * ratio),
+                      protein: Number((editingEntry.protein * ratio).toFixed(1)),
+                      carbs: Number((editingEntry.carbs * ratio).toFixed(1)),
+                      fat: Number((editingEntry.fat * ratio).toFixed(1))
+                    });
+                  }}
+                  className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-2 text-white font-bold"
+                />
+              </div>
+              <div>
+                <label className="text-zinc-400 block mb-1">Kcal</label>
+                <input
+                  type="number"
+                  value={editingEntry.kcal}
+                  onChange={(e) => setEditingEntry({ ...editingEntry, kcal: Number(e.target.value) || 0 })}
+                  className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-2 text-emerald-400 font-bold"
+                />
+              </div>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingEntry(null)}
+                className="flex-1 py-2.5 bg-zinc-800 text-zinc-300 rounded-xl text-xs font-semibold"
+              >
+                İptal
+              </button>
+              <button
+                type="button"
+                onClick={() => void saveEditedEntry()}
+                className="flex-1 py-2.5 bg-accent text-black rounded-xl text-xs font-bold flex items-center justify-center gap-1"
+              >
+                <Check className="w-4 h-4" /> Kaydet
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       <nav className="fixed bottom-0 inset-x-0 max-w-md mx-auto bg-card/95 backdrop-blur border-t border-border pb-safe pt-2 px-4 z-30">
         <div className="grid grid-cols-4 gap-1">
-          <button
-            type="button"
-            onClick={() => setTab('diary')}
-            className={`flex flex-col items-center py-1 rounded-xl ${
-              tab === 'diary' ? 'text-accent' : 'text-zinc-500'
-            }`}
-          >
-            <Utensils className="w-5 h-5" />
-            <span className="text-[11px] font-semibold mt-1">Günlük</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('workout')}
-            className={`flex flex-col items-center py-1 rounded-xl ${
-              tab === 'workout' ? 'text-accent' : 'text-zinc-500'
-            }`}
-          >
-            <Dumbbell className="w-5 h-5" />
-            <span className="text-[11px] font-semibold mt-1">Spor</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('progress')}
-            className={`flex flex-col items-center py-1 rounded-xl ${
-              tab === 'progress' ? 'text-accent' : 'text-zinc-500'
-            }`}
-          >
-            <TrendingUp className="w-5 h-5" />
-            <span className="text-[11px] font-semibold mt-1">Gelişim</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('settings')}
-            className={`flex flex-col items-center py-1 rounded-xl ${
-              tab === 'settings' ? 'text-accent' : 'text-zinc-500'
-            }`}
-          >
-            <Settings className="w-5 h-5" />
-            <span className="text-[11px] font-semibold mt-1">Ayarlar</span>
-          </button>
+          {[
+            ['diary', 'Günlük', Utensils],
+            ['workout', 'Spor', Dumbbell],
+            ['progress', 'Gelişim', TrendingUp],
+            ['settings', 'Ayarlar', Settings]
+          ].map(([id, label, Icon]: any) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setTab(id)}
+              className={`flex flex-col items-center py-1 rounded-xl ${
+                tab === id ? 'text-accent' : 'text-zinc-500'
+              }`}
+            >
+              <Icon className="w-5 h-5" />
+              <span className="text-[11px] font-semibold mt-1">{label}</span>
+            </button>
+          ))}
         </div>
       </nav>
 
-      {/* Tam Ekran Besin Ekleme Modalı */}
       {loggerMeal && (
         <FoodLogger
           date={selectedDate}
