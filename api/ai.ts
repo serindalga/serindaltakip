@@ -1,11 +1,12 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { GoogleGenAI, Type } from '@google/genai';
 
-// Kapatılan gemini-2.0-flash çıkarıldı; gemini-3.8-flash öncelikli
+// Ücretsiz/hızlı model önceliği (AI Studio anahtarında aktif olana göre sırayla dener)
 const CANDIDATE_MODELS = [
   process.env.GEMINI_MODEL,
-  'gemini-3.8-flash',
-  'gemini-2.5-flash'
+  'gemini-3.5-flash-lite',
+  'gemini-4-hydrogen',
+  'gemini-3.8-flash'
 ].filter((m, i, arr): m is string => Boolean(m) && arr.indexOf(m) === i);
 
 function getErrorStatus(err: any): number {
@@ -19,7 +20,7 @@ function getErrorStatus(err: any): number {
   return 500;
 }
 
-async function generateWithFallback(
+async function generateFast(
   ai: GoogleGenAI,
   contents: any[],
   config: Record<string, any>
@@ -32,7 +33,7 @@ async function generateWithFallback(
         contents,
         config
       });
-      return { response, model };
+      return response;
     } catch (err: any) {
       lastErr = err;
       const status = getErrorStatus(err);
@@ -64,20 +65,16 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const ai = new GoogleGenAI({ apiKey });
     const { action, text, mediaBase64, mimeType, clarificationAnswers, userWeightKg } = req.body || {};
 
-    // 1. BESİN ETİKETİ OKUMA
     if (action === 'parse_label') {
       if (!mediaBase64 || !mimeType) {
         return res.status(400).json({ error: 'Etiket fotoğrafı eksik.' });
       }
 
-      const { response } = await generateWithFallback(
+      const response = await generateFast(
         ai,
         [
           { inlineData: { data: mediaBase64, mimeType } },
-          {
-            text:
-              'Gıda/takviye etiketinden ürün adı, marka, porsiyon gramajı (varsayılan 100) ve 100g başına kcal, protein, karb, yağ çıkar. Porsiyon bazlıysa 100g değerini hesapla.'
-          }
+          { text: 'Etiketten ürün adı, marka, porsiyon g (varsayılan 100) ve 100g kcal/P/K/Y çıkar.' }
         ],
         {
           temperature: 0.1,
@@ -104,33 +101,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
       );
 
-      const parsed = JSON.parse(response.text || '{}');
-      if (!parsed.per100g || typeof parsed.per100g.kcal !== 'number') {
-        throw new Error('Etiket verisi doğrulanamadı.');
-      }
-      return res.status(200).json(parsed);
+      return res.status(200).json(JSON.parse(response.text || '{}'));
     }
 
-    // 2. YEMEK ANALİZİ (Yazı, Fotoğraf veya Ses)
     if (action === 'analyze_food') {
       const parts: any[] = [];
-      if (mediaBase64 && mimeType) {
-        parts.push({ inlineData: { data: mediaBase64, mimeType } });
-      }
+      if (mediaBase64 && mimeType) parts.push({ inlineData: { data: mediaBase64, mimeType } });
       if (text) parts.push({ text: `Giriş: "${text}"` });
-      if (clarificationAnswers) {
-        parts.push({ text: `Yanıtlar: ${JSON.stringify(clarificationAnswers)}` });
-      }
-
+      if (clarificationAnswers) parts.push({ text: `Yanıt: ${JSON.stringify(clarificationAnswers)}` });
       parts.push({
-        text:
-          'Türkiye mutfağı besin analizi yap. Kısa Türkçe understoodText yaz. ' +
-          'Fotoğraf geldiyse makul porsiyon tahminiyle items doldur; yalnızca gerçekten kritik eksikte needsClarification=true yap. ' +
-          'Sıvılarda isLiquid=true ve volumeMl ver.'
+        text: 'Kısa Türkçe understoodText yaz. Fotoğrafta doğrudan items doldur, soru üretme (needsClarification=false). Sıvılarda isLiquid=true, volumeMl ver.'
       });
 
-      const { response } = await generateWithFallback(ai, parts, {
-        temperature: 0.2,
+      const response = await generateFast(ai, parts, {
+        temperature: 0.1,
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -171,30 +155,20 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
       });
 
-      const parsed = JSON.parse(response.text || '{}');
-      if (typeof parsed.needsClarification !== 'boolean' || !Array.isArray(parsed.items)) {
-        throw new Error('AI besin yanıtı şemaya uymuyor.');
-      }
-      return res.status(200).json(parsed);
+      return res.status(200).json(JSON.parse(response.text || '{}'));
     }
 
-    // 3. SPOR / ANTRENMAN ANALİZİ
     if (action === 'analyze_workout') {
       const parts: any[] = [];
-      if (mediaBase64 && mimeType) {
-        parts.push({ inlineData: { data: mediaBase64, mimeType } });
-      }
+      if (mediaBase64 && mimeType) parts.push({ inlineData: { data: mediaBase64, mimeType } });
       if (text) parts.push({ text: `Antrenman: "${text}"` });
-      if (clarificationAnswers) {
-        parts.push({ text: `Yanıtlar: ${JSON.stringify(clarificationAnswers)}` });
-      }
-
+      if (clarificationAnswers) parts.push({ text: `Yanıt: ${JSON.stringify(clarificationAnswers)}` });
       parts.push({
-        text: `Kilo: ${userWeightKg || 75} kg. Antrenmanı analiz et; süre/şiddet çok belirsizse needsClarification=true yap, değilse MET ile tahmini kalori ve hareketleri çıkar.`
+        text: `Kilo: ${userWeightKg || 75} kg. Kısa understoodText, needsClarification=false, MET ile tahmini kalori ve hareketler.`
       });
 
-      const { response } = await generateWithFallback(ai, parts, {
-        temperature: 0.2,
+      const response = await generateFast(ai, parts, {
+        temperature: 0.1,
         responseMimeType: 'application/json',
         responseSchema: {
           type: Type.OBJECT,
@@ -241,22 +215,14 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
       });
 
-      const parsed = JSON.parse(response.text || '{}');
-      if (typeof parsed.needsClarification !== 'boolean' || !parsed.workout) {
-        throw new Error('AI antrenman yanıtı doğrulanamadı.');
-      }
-      return res.status(200).json(parsed);
+      return res.status(200).json(JSON.parse(response.text || '{}'));
     }
 
     return res.status(400).json({ error: 'Geçersiz işlem türü.' });
   } catch (err: any) {
     const status = getErrorStatus(err);
-    console.error('AI API Hatası:', status, err?.message || err);
     return res.status(status).json({
-      error: {
-        code: status,
-        message: err?.message || 'Sunucu AI hatası oluştu.'
-      }
+      error: { code: status, message: err?.message || 'Sunucu AI hatası oluştu.' }
     });
   }
 }
