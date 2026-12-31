@@ -13,21 +13,10 @@ import {
   ChevronDown,
   ChevronRight,
   Loader2,
-  Edit3,
   Trash2,
   StopCircle,
   Star
 } from 'lucide-react';
-import {
-  MealType,
-  DEFAULT_MEAL_OPTIONS,
-  CustomProduct,
-  FoodLogEntry,
-  DataSourceType,
-  SavedMeal,
-  CookingState,
-  MilkType
-} from '../types';
 import { dbService } from '../services/db';
 import {
   callAiApi,
@@ -38,26 +27,34 @@ import {
   MILK_PRESETS,
   OIL_PRESETS,
   OilType,
-  getPortionPresetsForFood,
   computeMilkMacros,
-  supportsCookingState,
-  scaleMacrosByStateAndGrams
+  supportsCookingState
 } from '../services/apiClient';
+import { DataSourceType } from '../types';
 
 interface Props {
   date: string;
-  initialMeal: MealType;
+  initialMeal: string;
   onClose: () => void;
   onSaved: () => void;
 }
 
+interface UnitOption {
+  name: string;
+  gramsOrMl: number;
+}
+
+type OilPresetKey = Exclude<OilType, 'none'>;
+
 interface PendingFoodItem {
+  id: string;
   name: string;
   brand?: string;
+  units: UnitOption[];
+  unitName: string;
+  quantity: number;
   grams: number;
-  unitLabel: string;
-  cookingState: CookingState;
-  baseCookingState: CookingState;
+  cookingState: 'raw' | 'cooked' | 'unknown';
   kcal: number;
   protein: number;
   carbs: number;
@@ -66,58 +63,184 @@ interface PendingFoodItem {
   isLiquid?: boolean;
   volumeMl?: number;
   basePer100g: { kcal: number; protein: number; carbs: number; fat: number };
+  includeMilk?: boolean;
+  milkType?: any;
+  milkVolumeMl?: number;
+  includeOil?: boolean;
+  oilType?: OilPresetKey;
+  oilGrams?: number;
+}
+
+const DEFAULT_MEALS = ['Kahvaltı', 'Öğle', 'Akşam', 'Ara Öğün', 'Öğün 1', 'Öğün 2', 'Öğün 3', 'Öğün 4', 'Öğün 5'];
+
+function normalizeSource(raw: unknown): DataSourceType {
+  const allowed: DataSourceType[] = ['Veritabanı', 'AI Tahmini', 'Etiket'];
+  if (typeof raw === 'string' && (allowed as string[]).includes(raw)) {
+    return raw as DataSourceType;
+  }
+  return 'Veritabanı';
+}
+
+function cleanName(raw: string): string {
+  return (raw || 'Besin')
+    .replace(/\([^)]*(?:adet|gram|gr|g|ml|porsiyon|dilim|tabak|kase|bardak|ölçek|kaşık)[^)]*\)/gi, '')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+function getUnitsForFood(name: string, isLiquid?: boolean, servingGrams?: number): { isLiquid: boolean; units: UnitOption[] } {
+  const n = cleanName(name).toLowerCase();
+
+  if (n.includes('whey') || n.includes('protein tozu') || n.includes('isolate') || n.includes('casein')) {
+    const scoop = servingGrams && servingGrams >= 15 ? servingGrams : 30;
+    return {
+      isLiquid: false,
+      units: [
+        { name: 'ölçek', gramsOrMl: scoop },
+        { name: 'gram', gramsOrMl: 1 }
+      ]
+    };
+  }
+  if (n.includes('çorba') || n.includes('mercimek') || n.includes('tarhana') || n.includes('yayla')) {
+    return {
+      isLiquid: true,
+      units: [
+        { name: 'kase', gramsOrMl: 250 },
+        { name: 'kepçe', gramsOrMl: 130 },
+        { name: 'ml', gramsOrMl: 1 }
+      ]
+    };
+  }
+  if (isLiquid || n.includes('su') || n.includes('süt') || n.includes('ayran') || n.includes('kefir') || n.includes('çay') || n.includes('kahve')) {
+    return {
+      isLiquid: true,
+      units: [
+        { name: 'su bardağı', gramsOrMl: 200 },
+        { name: 'çay bardağı', gramsOrMl: 100 },
+        { name: 'kupa', gramsOrMl: 250 },
+        { name: 'şişe', gramsOrMl: 500 },
+        { name: 'kutu', gramsOrMl: 330 },
+        { name: 'ml', gramsOrMl: 1 }
+      ]
+    };
+  }
+  if (n.includes('zeytinyağ') || n.includes('yağ') || n.includes('bal') || n.includes('reçel') || n.includes('pekmez')) {
+    return {
+      isLiquid: false,
+      units: [
+        { name: 'yemek kaşığı', gramsOrMl: 15 },
+        { name: 'tatlı kaşığı', gramsOrMl: 8 },
+        { name: 'çay kaşığı', gramsOrMl: 5 },
+        { name: 'gram', gramsOrMl: 1 }
+      ]
+    };
+  }
+  if (n.includes('ekmek') || n.includes('bazlama') || n.includes('lavaş') || n.includes('pide')) {
+    const loaf = servingGrams || 250;
+    return {
+      isLiquid: false,
+      units: [
+        { name: 'dilim', gramsOrMl: 35 },
+        { name: 'çeyrek', gramsOrMl: Math.round(loaf * 0.25) },
+        { name: 'yarım', gramsOrMl: Math.round(loaf * 0.5) },
+        { name: 'tam', gramsOrMl: loaf },
+        { name: 'gram', gramsOrMl: 1 }
+      ]
+    };
+  }
+  if (n.includes('ceviz') || n.includes('badem') || n.includes('fındık') || n.includes('fıstık') || n.includes('kuruyemiş')) {
+    const piece = n.includes('ceviz') ? 5 : 1.5;
+    return {
+      isLiquid: false,
+      units: [
+        { name: 'adet', gramsOrMl: piece },
+        { name: 'avuç', gramsOrMl: 30 },
+        { name: 'gram', gramsOrMl: 1 }
+      ]
+    };
+  }
+  if (n.includes('simit') || n.includes('yumurta') || n.includes('elma') || n.includes('muz') || n.includes('köfte')) {
+    const piece = n.includes('yumurta') ? 60 : n.includes('simit') ? 90 : n.includes('köfte') ? 35 : servingGrams || 100;
+    return {
+      isLiquid: false,
+      units: [
+        { name: 'adet', gramsOrMl: piece },
+        { name: 'küçük adet', gramsOrMl: Math.round(piece * 0.75) },
+        { name: 'büyük adet', gramsOrMl: Math.round(piece * 1.3) },
+        { name: 'gram', gramsOrMl: 1 }
+      ]
+    };
+  }
+  if (n.includes('tavuk') || n.includes('biftek') || n.includes('somon') || n.includes('balık') || n.includes('et')) {
+    return {
+      isLiquid: false,
+      units: [
+        { name: 'porsiyon', gramsOrMl: servingGrams || 180 },
+        { name: 'parça', gramsOrMl: 120 },
+        { name: 'gram', gramsOrMl: 1 }
+      ]
+    };
+  }
+  return {
+    isLiquid: false,
+    units: [
+      { name: 'tabak', gramsOrMl: 300 },
+      { name: 'porsiyon', gramsOrMl: servingGrams || 220 },
+      { name: 'kepçe', gramsOrMl: 120 },
+      { name: 'yemek kaşığı', gramsOrMl: 20 },
+      { name: 'gram', gramsOrMl: 1 }
+    ]
+  };
+}
+
+function formatPortion(qty: number, unitName: string, total: number, isLiquid?: boolean): string {
+  const suffix = isLiquid ? 'ml' : 'g';
+  const rTotal = Math.round(total);
+  if (unitName === 'gram' || unitName === 'ml') return `${rTotal} ${suffix}`;
+  const qText = Number.isInteger(qty) ? String(qty) : qty.toFixed(1).replace(/\.0$/, '');
+  return `${qText} ${unitName} (${rTotal} ${suffix})`;
 }
 
 export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSaved }) => {
-  const [meal, setMeal] = useState<MealType>(initialMeal);
+  const [meal, setMeal] = useState(initialMeal);
   const [customMealInput, setCustomMealInput] = useState('');
-  const [mode, setMode] = useState<'search' | 'ai_text' | 'photo' | 'label' | 'quick'>('search');
+  const [mode, setMode] = useState<'search' | 'ai_search' | 'photo' | 'label' | 'quick'>('search');
 
   const [searchQuery, setSearchQuery] = useState('');
   const [searchResults, setSearchResults] = useState<any[]>([]);
-  const [customProducts, setCustomProducts] = useState<CustomProduct[]>([]);
-  const [savedMeals, setSavedMeals] = useState<SavedMeal[]>([]);
+  const [customProducts, setCustomProducts] = useState<any[]>([]);
+  const [savedMeals, setSavedMeals] = useState<any[]>([]);
   const [expandedMealId, setExpandedMealId] = useState<string | null>(null);
   const [removedTemplateItems, setRemovedTemplateItems] = useState<Record<string, number[]>>({});
-  const [frequentFoods, setFrequentFoods] = useState<{ count: number; sample: FoodLogEntry }[]>([]);
+  const [frequentFoods, setFrequentFoods] = useState<{ count: number; sample: any }[]>([]);
 
   const [aiText, setAiText] = useState('');
-
-  const [includeMilk, setIncludeMilk] = useState(false);
-  const [milkType, setMilkType] = useState<MilkType>('lactose_free');
-  const [milkVolumeMl, setMilkVolumeMl] = useState<number>(200);
-  const [customMilkPer100ml, setCustomMilkPer100ml] = useState({
-    kcal: 46,
-    protein: 3.2,
-    carbs: 4.8,
-    fat: 1.5
-  });
-
-  const [includeOil, setIncludeOil] = useState(false);
-  const [oilType, setOilType] = useState<Exclude<OilType, 'none'>>('olive_oil');
-  const [oilGrams, setOilGrams] = useState<number>(15);
-  const [customOilKcalPer100g, setCustomOilKcalPer100g] = useState<number>(884);
-
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [toast, setToast] = useState('');
   const [understoodText, setUnderstoodText] = useState('');
 
   const analysisSeqRef = useRef(0);
-  const [recordingTarget, setRecordingTarget] = useState<'search' | 'ai_text' | null>(null);
-  const mediaRecorderRef = useRef<any>(null);
+  const [recordingTarget, setRecordingTarget] = useState<'search' | 'ai_search' | null>(null);
+  const speechRecRef = useRef<any>(null);
   const lastMediaRef = useRef<{ base64: string; mimeType: string } | null>(null);
 
   const [pendingItems, setPendingItems] = useState<PendingFoodItem[]>([]);
   const [draftMealItems, setDraftMealItems] = useState<PendingFoodItem[]>([]);
-  const [pendingLabel, setPendingLabel] = useState<Omit<CustomProduct, 'id' | 'createdAt'> | null>(
-    null
-  );
+  const [pendingLabel, setPendingLabel] = useState<any>(null);
 
   useEffect(() => {
     void loadLocalLists();
-    return () => cancelActiveAiRequest();
+    return () => {
+      cancelActiveAiRequest();
+      speechRecRef.current?.stop?.();
+    };
   }, []);
+
+  function showToast(msg: string) {
+    setToast(msg);
+    window.setTimeout(() => setToast(''), 2600);
+  }
 
   async function loadLocalLists() {
     const [prods, meals, allLogs] = await Promise.all([
@@ -128,17 +251,14 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
     setCustomProducts(prods);
     setSavedMeals(meals);
 
-    const countMap = new Map<string, { count: number; sample: FoodLogEntry }>();
+    const map = new Map<string, { count: number; sample: any }>();
     for (const item of allLogs) {
-      const ex = countMap.get(item.name);
+      const c = cleanName(item.name);
+      const ex = map.get(c);
       if (ex) ex.count += 1;
-      else countMap.set(item.name, { count: 1, sample: item });
+      else map.set(c, { count: 1, sample: { ...item, name: c } });
     }
-    setFrequentFoods(
-      Array.from(countMap.values())
-        .sort((a, b) => b.count - a.count)
-        .slice(0, 10)
-    );
+    setFrequentFoods(Array.from(map.values()).sort((a, b) => b.count - a.count).slice(0, 12));
   }
 
   function stopCurrentAi() {
@@ -157,7 +277,48 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
     setUnderstoodText('');
     setPendingItems([]);
     setPendingLabel(null);
-    if (nextMode === 'ai_text') lastMediaRef.current = null;
+    if (nextMode === 'ai_search') lastMediaRef.current = null;
+  }
+
+  function computeItem(item: PendingFoodItem): PendingFoodItem {
+    const unitObj = item.units.find((u) => u.name === item.unitName) || item.units[item.units.length - 1];
+    const total = Math.round(Math.max(0, item.quantity) * Math.max(0, unitObj.gramsOrMl) * 10) / 10;
+    const ratio = total / 100;
+
+    let kcal = item.basePer100g.kcal * ratio;
+    let protein = item.basePer100g.protein * ratio;
+    let carbs = item.basePer100g.carbs * ratio;
+    let fat = item.basePer100g.fat * ratio;
+
+    if (item.includeMilk && (item.milkVolumeMl || 0) > 0) {
+      const m = computeMilkMacros(item.milkType || 'lactose_free', item.milkVolumeMl || 0);
+      kcal += m.kcal;
+      protein += m.protein;
+      carbs += m.carbs;
+      fat += m.fat;
+    }
+
+    if (item.includeOil && (item.oilGrams || 0) > 0) {
+      const oilKey: OilPresetKey =
+        item.oilType && item.oilType in OIL_PRESETS ? item.oilType : 'olive_oil';
+      const preset = OIL_PRESETS[oilKey];
+      const r = (item.oilGrams || 0) / 100;
+      kcal += preset.per100g.kcal * r;
+      protein += preset.per100g.protein * r;
+      carbs += preset.per100g.carbs * r;
+      fat += preset.per100g.fat * r;
+    }
+
+    return {
+      ...item,
+      unitName: unitObj.name,
+      grams: total,
+      volumeMl: item.isLiquid ? total : item.volumeMl,
+      kcal: Math.round(kcal),
+      protein: Number(protein.toFixed(1)),
+      carbs: Number(carbs.toFixed(1)),
+      fat: Number(fat.toFixed(1))
+    };
   }
 
   async function handleDatabaseSearch(e?: React.FormEvent) {
@@ -176,91 +337,36 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
     }
   }
 
-  function appendCompanionItems(baseList: PendingFoodItem[]): PendingFoodItem[] {
-    const list = [...baseList];
-    if (includeMilk && milkVolumeMl > 0) {
-      const m = computeMilkMacros(milkType, milkVolumeMl, customMilkPer100ml);
-      list.push({
-        name: `${MILK_PRESETS[milkType].label} (${milkVolumeMl}ml)`,
-        grams: milkVolumeMl,
-        unitLabel: `${milkVolumeMl}ml`,
-        cookingState: 'unknown',
-        baseCookingState: 'unknown',
-        kcal: m.kcal,
-        protein: m.protein,
-        carbs: m.carbs,
-        fat: m.fat,
-        source: 'Veritabanı',
-        isLiquid: milkType !== 'water',
-        volumeMl: milkVolumeMl,
-        basePer100g:
-          milkType === 'custom' ? customMilkPer100ml : MILK_PRESETS[milkType].per100ml
-      });
-    }
-    if (includeOil && oilGrams > 0) {
-      const preset = OIL_PRESETS[oilType];
-      const basePer100g =
-        oilType === 'custom_oil'
-          ? {
-              kcal: customOilKcalPer100g,
-              protein: 0,
-              carbs: 0,
-              fat: Math.min(100, Math.round(customOilKcalPer100g / 9))
-            }
-          : preset.per100g;
-      const ratio = oilGrams / 100;
-      list.push({
-        name: `${preset.label} (${oilGrams}g)`,
-        grams: oilGrams,
-        unitLabel: `${oilGrams}g`,
-        cookingState: 'unknown',
-        baseCookingState: 'unknown',
-        kcal: Math.round(basePer100g.kcal * ratio),
-        protein: Number((basePer100g.protein * ratio).toFixed(1)),
-        carbs: Number((basePer100g.carbs * ratio).toFixed(1)),
-        fat: Number((basePer100g.fat * ratio).toFixed(1)),
-        source: 'Veritabanı',
-        basePer100g
-      });
-    }
-    return list;
-  }
-
   function selectDatabaseProduct(prod: any) {
-    const grams = prod.servingSizeGrams || 100;
-    const baseState: CookingState = supportsCookingState(prod.name, prod.isLiquid)
-      ? prod.cookingState || 'cooked'
-      : 'unknown';
+    const cName = cleanName(prod.name);
+    const meta = getUnitsForFood(cName, prod.isLiquid, prod.servingSizeGrams || 100);
     const basePer100g = prod.per100g || { kcal: 0, protein: 0, carbs: 0, fat: 0 };
-    const scaled = scaleMacrosByStateAndGrams({
-      name: prod.name,
-      grams,
-      basePer100g,
-      baseState,
-      targetState: baseState
-    });
-    const presets = getPortionPresetsForFood(prod.name, prod.isLiquid);
 
-    setPendingItems(
-      appendCompanionItems([
-        {
-          name: prod.name,
-          brand: prod.brand,
-          grams,
-          unitLabel: presets[0]?.label || `${grams}g`,
-          cookingState: baseState,
-          baseCookingState: baseState,
-          kcal: scaled.kcal,
-          protein: scaled.protein,
-          carbs: scaled.carbs,
-          fat: scaled.fat,
-          source: prod.source || 'Veritabanı',
-          isLiquid: Boolean(prod.isLiquid),
-          volumeMl: prod.isLiquid ? prod.defaultVolumeMl || grams : undefined,
-          basePer100g
-        }
-      ])
-    );
+    setPendingItems([
+      computeItem({
+        id: crypto.randomUUID(),
+        name: cName,
+        brand: prod.brand || '',
+        units: meta.units,
+        unitName: meta.units[0].name,
+        quantity: 1,
+        grams: meta.units[0].gramsOrMl,
+        cookingState: supportsCookingState(cName, meta.isLiquid) ? prod.cookingState || 'cooked' : 'unknown',
+        kcal: 0,
+        protein: 0,
+        carbs: 0,
+        fat: 0,
+        source: normalizeSource(prod.source),
+        isLiquid: meta.isLiquid,
+        basePer100g,
+        includeMilk: false,
+        milkType: 'lactose_free',
+        milkVolumeMl: 200,
+        includeOil: false,
+        oilType: 'olive_oil',
+        oilGrams: 15
+      })
+    ]);
   }
 
   async function runAiFoodAnalysis(overrideMedia?: { base64: string; mimeType: string } | null) {
@@ -272,47 +378,48 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
 
     try {
       const res = await callAiApi(
-        {
-          action: 'analyze_food',
-          text: aiText.trim() || undefined,
-          mediaBase64: mediaToSend?.base64,
-          mimeType: mediaToSend?.mimeType
-        },
+        { action: 'analyze_food', text: aiText.trim() || undefined, mediaBase64: mediaToSend?.base64, mimeType: mediaToSend?.mimeType },
         { signal, timeoutMs: 20000, maxRetries: 0 }
       );
       if (seq !== analysisSeqRef.current) return;
       setUnderstoodText(res.understoodText || '');
 
       const items: PendingFoodItem[] = (res.items || []).map((it: any) => {
-        const grams = Math.max(1, Number(it.grams) || 100);
-        const isLiquid = Boolean(it.isLiquid);
-        const state: CookingState = supportsCookingState(it.name || '', isLiquid)
-          ? it.cookingState || 'cooked'
-          : 'unknown';
-        return {
-          name: it.name || 'Besin',
-          grams,
-          unitLabel: `${grams}${isLiquid ? 'ml' : 'g'}`,
-          cookingState: state,
-          baseCookingState: state,
+        const cName = cleanName(it.name || 'Besin');
+        const meta = getUnitsForFood(cName, Boolean(it.isLiquid), Number(it.grams) || 100);
+        const g = Math.max(1, Number(it.grams) || 100);
+        const basePer100g = {
+          kcal: Math.round(((Number(it.kcal) || 0) / g) * 100),
+          protein: Number((((Number(it.protein) || 0) / g) * 100).toFixed(1)),
+          carbs: Number((((Number(it.carbs) || 0) / g) * 100).toFixed(1)),
+          fat: Number((((Number(it.fat) || 0) / g) * 100).toFixed(1))
+        };
+        return computeItem({
+          id: crypto.randomUUID(),
+          name: cName,
+          units: meta.units,
+          unitName: meta.units[0].name,
+          quantity: 1,
+          grams: g,
+          cookingState: supportsCookingState(cName, meta.isLiquid) ? it.cookingState || 'cooked' : 'unknown',
           kcal: Math.round(Number(it.kcal) || 0),
           protein: Number(it.protein) || 0,
           carbs: Number(it.carbs) || 0,
           fat: Number(it.fat) || 0,
-          source: 'AI Tahmini' as DataSourceType,
-          isLiquid,
-          volumeMl: isLiquid ? Number(it.volumeMl) || grams : undefined,
-          basePer100g: {
-            kcal: Math.round(((Number(it.kcal) || 0) / grams) * 100),
-            protein: Number((((Number(it.protein) || 0) / grams) * 100).toFixed(1)),
-            carbs: Number((((Number(it.carbs) || 0) / grams) * 100).toFixed(1)),
-            fat: Number((((Number(it.fat) || 0) / grams) * 100).toFixed(1))
-          }
-        };
+          source: 'AI Tahmini',
+          isLiquid: meta.isLiquid,
+          basePer100g,
+          includeMilk: false,
+          milkType: 'lactose_free',
+          milkVolumeMl: 200,
+          includeOil: false,
+          oilType: 'olive_oil',
+          oilGrams: 15
+        });
       });
-      setPendingItems(appendCompanionItems(items));
+      setPendingItems(items);
     } catch (err: any) {
-      if (seq === analysisSeqRef.current) setError(err.message || 'Analiz başarısız.');
+      if (seq === analysisSeqRef.current) setError(err.message || 'AI araması başarısız.');
     } finally {
       if (seq === analysisSeqRef.current) setLoading(false);
     }
@@ -348,7 +455,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
         { timeoutMs: 20000, maxRetries: 0 }
       );
       setPendingLabel({
-        name: res.name,
+        name: cleanName(res.name),
         brand: res.brand || '',
         source: 'Etiket',
         servingSizeGrams: res.servingSizeGrams || 100,
@@ -361,27 +468,32 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
     }
   }
 
-  async function confirmAndSaveLabelOnly() {
-    if (!pendingLabel) return;
-    const newProd: CustomProduct = {
-      ...pendingLabel,
-      brand: pendingLabel.brand || '',
-      source: pendingLabel.source || 'Etiket',
-      id: crypto.randomUUID(),
-      createdAt: Date.now()
+  async function saveItemToCustomProducts(item: any) {
+    const cName = cleanName(item.name);
+    const g = Math.max(1, item.grams || 100);
+    const per100g = item.basePer100g || {
+      kcal: Math.round(((item.kcal || 0) / g) * 100),
+      protein: Number((((item.protein || 0) / g) * 100).toFixed(1)),
+      carbs: Number((((item.carbs || 0) / g) * 100).toFixed(1)),
+      fat: Number((((item.fat || 0) / g) * 100).toFixed(1))
     };
-    await dbService.saveCustomProduct(newProd);
+    await dbService.saveCustomProduct({
+      id: crypto.randomUUID(),
+      name: cName,
+      brand: item.brand || '',
+      source: normalizeSource(item.source),
+      servingSizeGrams: g,
+      per100g,
+      createdAt: Date.now()
+    });
     await loadLocalLists();
-    setPendingLabel(null);
-    setToast(`"${newProd.name}" kayıtlı ürünlerime eklendi.`);
-    setTimeout(() => setToast(''), 3000);
+    showToast(`"${cName}" kayıtlı ürünlere kaydedildi.`);
   }
 
-  function toggleSpeechToText(target: 'search' | 'ai_text') {
-    const SpeechRecognition =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+  function toggleSpeechToText(target: 'search' | 'ai_search') {
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
     if (recordingTarget) {
-      mediaRecorderRef.current?.stop?.();
+      speechRecRef.current?.stop?.();
       setRecordingTarget(null);
       return;
     }
@@ -391,8 +503,10 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
     }
     const rec = new SpeechRecognition();
     rec.lang = 'tr-TR';
+    rec.interimResults = false;
     rec.onresult = (event: any) => {
       const transcript = event.results?.[0]?.[0]?.transcript || '';
+      if (!transcript) return;
       if (target === 'search') {
         setSearchQuery(transcript);
         void searchFoodDatabase({ query: transcript }).then(setSearchResults);
@@ -402,71 +516,24 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
     };
     rec.onend = () => setRecordingTarget(null);
     rec.onerror = () => setRecordingTarget(null);
-    mediaRecorderRef.current = rec;
+    speechRecRef.current = rec;
     setRecordingTarget(target);
     rec.start();
   }
 
-  function updateItemGrams(idx: number, nextGrams: number, unitLabel?: string) {
-    const g = Math.max(0, Math.round(nextGrams));
-    setPendingItems((prev) =>
-      prev.map((item, i) => {
-        if (i !== idx) return item;
-        const scaled = scaleMacrosByStateAndGrams({
-          name: item.name,
-          grams: g,
-          basePer100g: item.basePer100g,
-          baseState: item.baseCookingState,
-          targetState: item.cookingState
-        });
-        return {
-          ...item,
-          grams: g,
-          unitLabel: unitLabel || item.unitLabel,
-          ...scaled,
-          volumeMl: item.isLiquid ? g : item.volumeMl
-        };
-      })
-    );
-  }
-
-  function multiplyItemGrams(idx: number, mult: number) {
-    setPendingItems((prev) =>
-      prev.map((item, i) => {
-        if (i !== idx) return item;
-        const nextG = Math.max(1, Math.round(item.grams * mult));
-        const scaled = scaleMacrosByStateAndGrams({
-          name: item.name,
-          grams: nextG,
-          basePer100g: item.basePer100g,
-          baseState: item.baseCookingState,
-          targetState: item.cookingState
-        });
-        return {
-          ...item,
-          grams: nextG,
-          ...scaled,
-          volumeMl: item.isLiquid ? nextG : item.volumeMl
-        };
-      })
-    );
-  }
-
-  function addPendingToDraftMeal() {
-    setDraftMealItems((prev) => [...prev, ...pendingItems]);
-    setPendingItems([]);
-    setToast('Ürün(ler) öğün listesine eklendi. Devam edebilir veya aşağıdan Kaydet diyebilirsin.');
-    setTimeout(() => setToast(''), 2500);
+  function patchPendingItem(id: string, updater: (prev: PendingFoodItem) => PendingFoodItem) {
+    setPendingItems((prev) => prev.map((item) => (item.id === id ? computeItem(updater(item)) : item)));
   }
 
   async function saveDraftMealToDiary() {
+    if (draftMealItems.length === 0) return;
     const activeMeal = customMealInput.trim() || meal;
     for (const item of draftMealItems) {
       await dbService.addFoodLog({
         id: crypto.randomUUID(),
         date,
         meal: activeMeal,
-        name: item.name,
+        name: `${cleanName(item.name)} — ${formatPortion(item.quantity, item.unitName, item.grams, item.isLiquid)}`,
         brand: item.brand,
         grams: Number(item.grams),
         cookingState: item.cookingState,
@@ -474,36 +541,15 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
         protein: Number(item.protein),
         carbs: Number(item.carbs),
         fat: Number(item.fat),
-        source: item.source,
+        source: normalizeSource(item.source),
         isLiquid: item.isLiquid,
         volumeMl: item.volumeMl,
         timestamp: Date.now()
       });
     }
+    setDraftMealItems([]);
     onSaved();
     onClose();
-  }
-
-  async function promoteToCustomProduct(sample: FoodLogEntry) {
-    const g = sample.grams || 100;
-    const newProd: CustomProduct = {
-      id: crypto.randomUUID(),
-      name: sample.name,
-      brand: sample.brand || '',
-      source: 'Veritabanı',
-      servingSizeGrams: g,
-      per100g: {
-        kcal: Math.round(((sample.kcal || 0) / g) * 100),
-        protein: Number((((sample.protein || 0) / g) * 100).toFixed(1)),
-        carbs: Number((((sample.carbs || 0) / g) * 100).toFixed(1)),
-        fat: Number((((sample.fat || 0) / g) * 100).toFixed(1))
-      },
-      createdAt: Date.now()
-    };
-    await dbService.saveCustomProduct(newProd);
-    await loadLocalLists();
-    setToast(`"${sample.name}" kayıtlı ürünlere eklendi.`);
-    setTimeout(() => setToast(''), 2500);
   }
 
   return (
@@ -513,16 +559,12 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
           <h2 className="font-bold text-base text-white">Besin Ekle</h2>
           <select
             value={meal}
-            onChange={(e) => setMeal(e.target.value as MealType)}
+            onChange={(e) => setMeal(e.target.value)}
             className="bg-zinc-900 border border-zinc-700 text-accent text-xs font-semibold px-2 py-1 rounded-lg outline-none"
           >
-            {[...DEFAULT_MEAL_OPTIONS, 'Öğün 1', 'Öğün 2', 'Öğün 3', 'Öğün 4', 'Öğün 5'].map(
-              (m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              )
-            )}
+            {DEFAULT_MEALS.map((m) => (
+              <option key={m} value={m}>{m}</option>
+            ))}
           </select>
           <input
             type="text"
@@ -548,7 +590,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
         {(
           [
             ['search', 'Ara', Search],
-            ['ai_text', 'AI Yazı', Sparkles],
+            ['ai_search', 'AI Arama', Sparkles],
             ['photo', 'Fotoğraf', Camera],
             ['label', 'Etiket', Tag],
             ['quick', 'Kayıtlı', Bookmark]
@@ -578,7 +620,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
         {loading && (
           <div className="p-3 bg-zinc-900 border border-accent/50 rounded-xl flex items-center justify-between text-xs text-accent">
             <span className="flex items-center gap-2 font-semibold">
-              <Loader2 className="w-4 h-4 animate-spin" /> İşleniyor...
+              <Loader2 className="w-4 h-4 animate-spin" /> Aranıyor...
             </span>
             <button
               type="button"
@@ -602,290 +644,213 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
         )}
 
         {pendingItems.length > 0 && (
-          <div className="space-y-3 bg-card p-4 rounded-2xl border border-accent/50">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-accent text-sm flex items-center gap-1.5">
-                <Edit3 className="w-4 h-4" /> Ölçü ve Porsiyon
-              </h3>
-              <span className="text-xs font-bold text-white">
-                {Math.round(pendingItems.reduce((s, x) => s + x.kcal, 0))} kcal
-              </span>
-            </div>
+          <div className="space-y-3">
+            {pendingItems.map((item) => (
+              <div key={item.id} className="space-y-3 bg-card p-4 rounded-2xl border border-accent/50">
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <h3 className="font-bold text-white text-sm">{item.name}</h3>
+                    <span className="text-[11px] text-emerald-400 font-semibold">
+                      {formatPortion(item.quantity, item.unitName, item.grams, item.isLiquid)} • {item.kcal} kcal
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void saveItemToCustomProducts(item)}
+                    className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-[11px] text-accent flex items-center gap-1"
+                  >
+                    <Star className="w-3 h-3" /> Kaydet
+                  </button>
+                </div>
 
-            {pendingItems.map((item, idx) => {
-              const presets = getPortionPresetsForFood(item.name, item.isLiquid);
-              return (
-                <div
-                  key={idx}
-                  className="p-3 bg-zinc-900 rounded-xl border border-zinc-800 space-y-2.5"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-white text-sm">{item.name}</span>
-                    <button
-                      type="button"
-                      onClick={() => setPendingItems((p) => p.filter((_, i) => i !== idx))}
-                      className="p-1.5 rounded-lg bg-rose-950/70 text-rose-300 border border-rose-800"
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="text-[11px] text-zinc-400 block mb-1">Miktar</label>
+                    <input
+                      type="number"
+                      step="0.5"
+                      min="0"
+                      value={item.quantity}
+                      onChange={(e) =>
+                        patchPendingItem(item.id, (prev) => ({
+                          ...prev,
+                          quantity: Math.max(0, Number(e.target.value) || 0)
+                        }))
+                      }
+                      className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2 text-sm font-bold text-white"
+                    />
+                    <div className="flex gap-1 mt-1.5">
+                      {[0.5, 1, 2].map((q) => (
+                        <button
+                          key={q}
+                          type="button"
+                          onClick={() => patchPendingItem(item.id, (prev) => ({ ...prev, quantity: q }))}
+                          className={`flex-1 py-1 rounded-lg text-[11px] border ${
+                            item.quantity === q ? 'bg-accent text-black border-accent font-bold' : 'bg-zinc-900 text-zinc-300 border-zinc-800'
+                          }`}
+                        >
+                          {q}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="text-[11px] text-zinc-400 block mb-1">Ölçü</label>
+                    <select
+                      value={item.unitName}
+                      onChange={(e) => patchPendingItem(item.id, (prev) => ({ ...prev, unitName: e.target.value }))}
+                      className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2 text-sm font-bold text-white"
                     >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+                      {item.units.map((u) => (
+                        <option key={u.name} value={u.name}>
+                          {u.name} ({u.gramsOrMl} {item.isLiquid ? 'ml' : 'g'})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="bg-zinc-950/80 border border-zinc-800 rounded-xl p-2.5 space-y-2 text-xs">
+                  <div className="flex flex-wrap gap-4">
+                    <label className="flex items-center gap-1.5 text-zinc-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(item.includeMilk)}
+                        onChange={(e) => patchPendingItem(item.id, (prev) => ({ ...prev, includeMilk: e.target.checked }))}
+                        className="accent-emerald-400"
+                      />
+                      Süt / Sıvı eşliği
+                    </label>
+                    <label className="flex items-center gap-1.5 text-zinc-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(item.includeOil)}
+                        onChange={(e) => patchPendingItem(item.id, (prev) => ({ ...prev, includeOil: e.target.checked }))}
+                        className="accent-amber-400"
+                      />
+                      Yağ eşliği
+                    </label>
                   </div>
 
-                  <div className="flex gap-1.5 overflow-x-auto pb-1">
-                    {presets.map((p) => (
-                      <button
-                        key={p.label}
-                        type="button"
-                        onClick={() => updateItemGrams(idx, p.amount, p.label)}
-                        className={`px-2.5 py-1 rounded-lg text-[11px] whitespace-nowrap border ${
-                          item.grams === p.amount
-                            ? 'bg-accent text-black border-accent font-bold'
-                            : 'bg-zinc-950 text-zinc-300 border-zinc-800'
-                        }`}
+                  {item.includeMilk && (
+                    <div className="flex gap-2">
+                      <select
+                        value={item.milkType || 'lactose_free'}
+                        onChange={(e) => patchPendingItem(item.id, (prev) => ({ ...prev, milkType: e.target.value }))}
+                        className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-white"
                       >
-                        {p.label}
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[11px] text-zinc-400">Çarp:</span>
-                    {[0.5, 1.5, 2].map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        onClick={() => multiplyItemGrams(idx, m)}
-                        className="px-2.5 py-0.5 rounded text-[11px] border bg-zinc-950 text-emerald-300 border-emerald-700/60 font-bold"
-                      >
-                        {m}x
-                      </button>
-                    ))}
-                  </div>
-
-                  <div className="grid grid-cols-5 gap-1.5 text-center">
-                    <div>
-                      <span className="text-[10px] text-zinc-400 block">
-                        {item.isLiquid ? 'ml' : 'Gram'}
-                      </span>
+                        {Object.entries(MILK_PRESETS).map(([k, v]: any) => (
+                          <option key={k} value={k}>{v.label}</option>
+                        ))}
+                      </select>
                       <input
                         type="number"
-                        value={item.grams}
-                        onChange={(e) => updateItemGrams(idx, Number(e.target.value))}
-                        className="w-full bg-zinc-950 border border-zinc-700 rounded-lg py-1.5 text-center text-xs font-bold text-white"
+                        value={item.milkVolumeMl ?? 200}
+                        onChange={(e) => patchPendingItem(item.id, (prev) => ({ ...prev, milkVolumeMl: Number(e.target.value) || 0 }))}
+                        className="w-20 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-white text-center"
                       />
                     </div>
-                    <div>
-                      <span className="text-[10px] text-zinc-400 block">Kcal</span>
-                      <div className="py-1.5 text-xs font-bold text-emerald-400">{item.kcal}</div>
+                  )}
+
+                  {item.includeOil && (
+                    <div className="flex gap-2">
+                      <select
+                        value={item.oilType || 'olive_oil'}
+                        onChange={(e) => patchPendingItem(item.id, (prev) => ({ ...prev, oilType: e.target.value as OilPresetKey }))}
+                        className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-white"
+                      >
+                        {(Object.entries(OIL_PRESETS) as [OilPresetKey, { label: string }][]).map(([k, v]) => (
+                          <option key={k} value={k}>{v.label}</option>
+                        ))}
+                      </select>
+                      <input
+                        type="number"
+                        value={item.oilGrams ?? 15}
+                        onChange={(e) => patchPendingItem(item.id, (prev) => ({ ...prev, oilGrams: Number(e.target.value) || 0 }))}
+                        className="w-20 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-white text-center"
+                      />
                     </div>
-                    <div>
-                      <span className="text-[10px] text-zinc-400 block">Prot</span>
-                      <div className="py-1.5 text-xs font-bold text-blue-400">
-                        {item.protein}g
-                      </div>
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-zinc-400 block">Karb</span>
-                      <div className="py-1.5 text-xs font-bold text-amber-400">{item.carbs}g</div>
-                    </div>
-                    <div>
-                      <span className="text-[10px] text-zinc-400 block">Yağ</span>
-                      <div className="py-1.5 text-xs font-bold text-rose-400">{item.fat}g</div>
-                    </div>
-                  </div>
+                  )}
                 </div>
-              );
-            })}
 
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setPendingItems([])}
-                className="flex-1 py-3 bg-zinc-800 text-zinc-300 font-semibold rounded-xl text-sm"
-              >
-                Vazgeç
-              </button>
-              <button
-                type="button"
-                onClick={addPendingToDraftMeal}
-                className="flex-[2] py-3 bg-accent text-black font-bold rounded-xl text-sm flex items-center justify-center gap-2"
-              >
-                <Plus className="w-4 h-4" /> Listeye Ekle
-              </button>
-            </div>
-          </div>
-        )}
+                <div className="grid grid-cols-4 gap-1.5 text-center bg-zinc-950 rounded-xl p-2 text-xs">
+                  <div><span className="text-[10px] text-zinc-400 block">Kcal</span><strong className="text-emerald-400">{item.kcal}</strong></div>
+                  <div><span className="text-[10px] text-zinc-400 block">Protein</span><strong className="text-blue-400">{item.protein}g</strong></div>
+                  <div><span className="text-[10px] text-zinc-400 block">Karb</span><strong className="text-amber-400">{item.carbs}g</strong></div>
+                  <div><span className="text-[10px] text-zinc-400 block">Yağ</span><strong className="text-rose-400">{item.fat}g</strong></div>
+                </div>
 
-        {mode !== 'quick' && pendingItems.length === 0 && (
-          <div className="bg-card p-3 rounded-2xl border border-border space-y-2 text-xs">
-            <div className="flex flex-wrap gap-4">
-              <label className="flex items-center gap-2 text-zinc-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includeMilk}
-                  onChange={(e) => setIncludeMilk(e.target.checked)}
-                  className="accent-emerald-400"
-                />
-                Sıvı / Süt eşliği
-              </label>
-              <label className="flex items-center gap-2 text-zinc-200 cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={includeOil}
-                  onChange={(e) => setIncludeOil(e.target.checked)}
-                  className="accent-amber-400"
-                />
-                Yağ eşliği
-              </label>
-            </div>
-
-            {includeMilk && (
-              <div className="space-y-2 pt-1">
                 <div className="flex gap-2">
-                  <select
-                    value={milkType}
-                    onChange={(e) => setMilkType(e.target.value as MilkType)}
-                    className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1.5 text-white"
+                  <button
+                    type="button"
+                    onClick={() => setPendingItems((prev) => prev.filter((x) => x.id !== item.id))}
+                    className="flex-1 py-3 bg-zinc-800 text-zinc-300 font-semibold rounded-xl text-sm"
                   >
-                    {Object.entries(MILK_PRESETS).map(([k, v]) => (
-                      <option key={k} value={k}>
-                        {v.label}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="number"
-                    value={milkVolumeMl}
-                    onChange={(e) => setMilkVolumeMl(Number(e.target.value) || 0)}
-                    className="w-24 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1.5 text-white text-center"
-                    placeholder="ml"
-                  />
-                </div>
-                {milkType === 'custom' && (
-                  <div className="grid grid-cols-4 gap-1.5 text-center">
-                    {(['kcal', 'protein', 'carbs', 'fat'] as const).map((k) => (
-                      <div key={k}>
-                        <span className="text-[10px] text-zinc-400 block">100ml {k}</span>
-                        <input
-                          type="number"
-                          step="0.1"
-                          value={customMilkPer100ml[k]}
-                          onChange={(e) =>
-                            setCustomMilkPer100ml((prev) => ({
-                              ...prev,
-                              [k]: Number(e.target.value) || 0
-                            }))
-                          }
-                          className="w-full bg-zinc-950 border border-zinc-700 rounded py-1 text-center text-white"
-                        />
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {includeOil && (
-              <div className="space-y-2 pt-1">
-                <div className="flex gap-2">
-                  <select
-                    value={oilType}
-                    onChange={(e) => setOilType(e.target.value as Exclude<OilType, 'none'>)}
-                    className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1.5 text-white"
+                    Vazgeç
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setDraftMealItems((prev) => [...prev, item]);
+                      setPendingItems((prev) => prev.filter((x) => x.id !== item.id));
+                      showToast(`"${item.name}" öğüne eklendi.`);
+                    }}
+                    className="flex-[2] py-3 bg-accent text-black font-bold rounded-xl text-sm flex items-center justify-center gap-2"
                   >
-                    {Object.entries(OIL_PRESETS).map(([k, v]) => (
-                      <option key={k} value={k}>
-                        {v.label}
-                      </option>
-                    ))}
-                  </select>
-                  <input
-                    type="number"
-                    value={oilGrams}
-                    onChange={(e) => setOilGrams(Number(e.target.value) || 0)}
-                    className="w-24 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1.5 text-white text-center"
-                    placeholder="g/ml"
-                  />
+                    <Plus className="w-4 h-4" /> Öğüne Ekle
+                  </button>
                 </div>
-                <div className="flex gap-1.5">
-                  {OIL_PRESETS[oilType].presets.map((p) => (
-                    <button
-                      key={p.label}
-                      type="button"
-                      onClick={() => setOilGrams(p.amount)}
-                      className="px-2 py-1 rounded bg-zinc-900 border border-zinc-700 text-[10px] text-zinc-300"
-                    >
-                      {p.label}
-                    </button>
-                  ))}
-                </div>
-                {oilType === 'custom_oil' && (
-                  <input
-                    type="number"
-                    value={customOilKcalPer100g}
-                    onChange={(e) => setCustomOilKcalPer100g(Number(e.target.value) || 884)}
-                    placeholder="100g kcal"
-                    className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-white"
-                  />
-                )}
               </div>
-            )}
+            ))}
           </div>
         )}
 
         {mode === 'search' && pendingItems.length === 0 && (
           <div className="space-y-3">
             <form onSubmit={(e) => void handleDatabaseSearch(e)} className="flex gap-2">
-              <input
-                type="text"
-                placeholder="Ara: pirinç, ceviz, kinoa, simit..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="flex-1 bg-card border border-border rounded-xl px-3 py-3 text-sm text-white outline-none focus:border-accent"
-              />
-              <button
-                type="button"
-                onClick={() => toggleSpeechToText('search')}
-                className={`px-3 rounded-xl border ${
-                  recordingTarget === 'search'
-                    ? 'bg-red-500 text-white border-red-400'
-                    : 'bg-zinc-900 text-accent border-zinc-700'
-                }`}
-                title="Sesle yaz"
-              >
-                {recordingTarget === 'search' ? (
-                  <Square className="w-4 h-4" />
-                ) : (
-                  <Mic className="w-4 h-4" />
-                )}
-              </button>
-              <button
-                type="submit"
-                className="px-4 bg-accent text-black font-bold rounded-xl text-sm"
-              >
+              <div className="relative flex-1">
+                <input
+                  type="text"
+                  placeholder="Ara: pirinç, ceviz, simit..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  className="w-full bg-card border border-border rounded-xl px-3 py-3 pr-10 text-sm text-white outline-none focus:border-accent"
+                />
+                <button
+                  type="button"
+                  onClick={() => toggleSpeechToText('search')}
+                  className={`absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg ${
+                    recordingTarget === 'search' ? 'bg-red-500 text-white' : 'text-accent'
+                  }`}
+                >
+                  {recordingTarget === 'search' ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+                </button>
+              </div>
+              <button type="submit" className="px-4 bg-accent text-black font-bold rounded-xl text-sm">
                 Ara
               </button>
             </form>
+
             {searchResults.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => selectDatabaseProduct(item)}
-                className="w-full text-left p-3 bg-card hover:bg-cardHover border border-border rounded-xl flex justify-between items-center"
-              >
-                <div>
-                  <div className="font-semibold text-sm text-white">{item.name}</div>
-                  <div className="text-xs text-zinc-400">
-                    100g: {item.per100g.kcal} kcal (P:{item.per100g.protein}g K:{item.per100g.carbs}g
-                    Y:{item.per100g.fat}g)
-                  </div>
-                </div>
-                <Plus className="w-5 h-5 text-accent shrink-0" />
-              </button>
+              <div key={item.id} className="p-3 bg-card border border-border rounded-xl flex justify-between items-center gap-2">
+                <button type="button" onClick={() => selectDatabaseProduct(item)} className="flex-1 text-left">
+                  <div className="font-semibold text-sm text-white">{cleanName(item.name)}</div>
+                  <div className="text-xs text-zinc-400">100{item.isLiquid ? 'ml' : 'g'}: {item.per100g.kcal} kcal</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void saveItemToCustomProducts(item)}
+                  className="p-2 rounded-lg bg-zinc-900 border border-zinc-700 text-accent"
+                >
+                  <Star className="w-4 h-4" />
+                </button>
+              </div>
             ))}
           </div>
         )}
 
-        {mode === 'ai_text' && pendingItems.length === 0 && (
+        {mode === 'ai_search' && pendingItems.length === 0 && (
           <div className="space-y-3">
             <div className="relative">
               <textarea
@@ -897,19 +862,12 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
               />
               <button
                 type="button"
-                onClick={() => toggleSpeechToText('ai_text')}
+                onClick={() => toggleSpeechToText('ai_search')}
                 className={`absolute right-2.5 top-2.5 p-2 rounded-xl border ${
-                  recordingTarget === 'ai_text'
-                    ? 'bg-red-500 text-white border-red-400'
-                    : 'bg-zinc-900 text-accent border-zinc-700'
+                  recordingTarget === 'ai_search' ? 'bg-red-500 text-white border-red-400' : 'bg-zinc-900 text-accent border-zinc-700'
                 }`}
-                title="Sesle yaz"
               >
-                {recordingTarget === 'ai_text' ? (
-                  <Square className="w-4 h-4" />
-                ) : (
-                  <Mic className="w-4 h-4" />
-                )}
+                {recordingTarget === 'ai_search' ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
               </button>
             </div>
             <button
@@ -918,7 +876,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
               onClick={() => void runAiFoodAnalysis()}
               className="w-full py-3.5 bg-accent disabled:opacity-50 text-black font-bold rounded-xl flex items-center justify-center gap-2"
             >
-              <Sparkles className="w-5 h-5" /> AI ile Bul
+              <Sparkles className="w-5 h-5" /> AI ile Ara
             </button>
           </div>
         )}
@@ -927,13 +885,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
           <label className="block border-2 border-dashed border-zinc-700 rounded-2xl p-8 bg-card text-center cursor-pointer hover:border-accent">
             <Camera className="w-10 h-10 text-accent mx-auto mb-2" />
             <span className="font-semibold text-sm text-white block">Yemek Fotoğrafı Seç</span>
-            <input
-              type="file"
-              accept="image/*"
-              capture="environment"
-              onChange={(e) => void handleFoodPhotoUpload(e)}
-              className="hidden"
-            />
+            <input type="file" accept="image/*" capture="environment" onChange={(e) => void handleFoodPhotoUpload(e)} className="hidden" />
           </label>
         )}
 
@@ -943,13 +895,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
               <label className="block border-2 border-dashed border-zinc-700 rounded-2xl p-8 bg-card text-center cursor-pointer hover:border-accent">
                 <Tag className="w-10 h-10 text-accent mx-auto mb-2" />
                 <span className="font-semibold text-sm text-white block">Etiket Fotoğrafı Seç</span>
-                <input
-                  type="file"
-                  accept="image/*"
-                  capture="environment"
-                  onChange={(e) => void handleLabelPhotoUpload(e)}
-                  className="hidden"
-                />
+                <input type="file" accept="image/*" capture="environment" onChange={(e) => void handleLabelPhotoUpload(e)} className="hidden" />
               </label>
             ) : (
               <div className="bg-card border border-accent/50 rounded-2xl p-4 space-y-3">
@@ -959,13 +905,21 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                   onChange={(e) => setPendingLabel({ ...pendingLabel, name: e.target.value })}
                   className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
                 />
-                <button
-                  type="button"
-                  onClick={() => void confirmAndSaveLabelOnly()}
-                  className="w-full py-3 bg-accent text-black font-bold rounded-xl text-sm"
-                >
-                  Kayıtlı Ürünlerime Ekle
-                </button>
+                <div className="flex gap-2">
+                  <button type="button" onClick={() => setPendingLabel(null)} className="flex-1 py-3 bg-zinc-800 text-zinc-300 font-semibold rounded-xl text-sm">
+                    Vazgeç
+                  </button>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      await saveItemToCustomProducts(pendingLabel);
+                      setPendingLabel(null);
+                    }}
+                    className="flex-[2] py-3 bg-accent text-black font-bold rounded-xl text-sm"
+                  >
+                    Kayıtlı Ürünlerime Ekle
+                  </button>
+                </div>
               </div>
             )}
           </div>
@@ -973,57 +927,34 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
 
         {mode === 'quick' && pendingItems.length === 0 && (
           <div className="space-y-3">
-            {customProducts.length > 0 && (
-              <div className="space-y-1.5">
-                <h4 className="text-xs font-semibold text-accent uppercase">Kayıtlı Ürünlerim</h4>
-                {customProducts.map((cp) => (
-                  <div
-                    key={cp.id}
-                    className="p-3 bg-card border border-border rounded-xl flex justify-between items-center gap-2"
-                  >
-                    <button
-                      type="button"
-                      onClick={() => selectDatabaseProduct(cp)}
-                      className="flex-1 text-left"
-                    >
-                      <div className="text-sm font-semibold text-white">{cp.name}</div>
-                      <div className="text-[11px] text-zinc-400">100g: {cp.per100g.kcal} kcal</div>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        await dbService.deleteCustomProduct(cp.id);
-                        await loadLocalLists();
-                      }}
-                      className="p-1.5 text-rose-400 hover:text-rose-300"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                ))}
+            {customProducts.map((cp) => (
+              <div key={cp.id} className="p-3 bg-card border border-border rounded-xl flex justify-between items-center gap-2">
+                <button type="button" onClick={() => selectDatabaseProduct(cp)} className="flex-1 text-left">
+                  <div className="text-sm font-semibold text-white">{cleanName(cp.name)}</div>
+                  <div className="text-[11px] text-zinc-400">100g: {cp.per100g.kcal} kcal</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await dbService.deleteCustomProduct(cp.id);
+                    await loadLocalLists();
+                  }}
+                  className="p-1.5 text-rose-400"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
               </div>
-            )}
+            ))}
 
             {savedMeals.map((sm) => {
               const isOpen = expandedMealId === sm.id;
               const removed = new Set(removedTemplateItems[sm.id] || []);
-              const visibleItems = sm.items.filter((_, idx) => !removed.has(idx));
+              const visibleItems = sm.items.filter((_: any, idx: number) => !removed.has(idx));
               return (
-                <div
-                  key={sm.id}
-                  className="bg-card border border-border rounded-xl overflow-hidden"
-                >
+                <div key={sm.id} className="bg-card border border-border rounded-xl overflow-hidden">
                   <div className="p-3 flex items-center justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setExpandedMealId(isOpen ? null : sm.id)}
-                      className="flex-1 text-left flex items-center gap-2 min-w-0"
-                    >
-                      {isOpen ? (
-                        <ChevronDown className="w-4 h-4 text-accent" />
-                      ) : (
-                        <ChevronRight className="w-4 h-4 text-zinc-400" />
-                      )}
+                    <button type="button" onClick={() => setExpandedMealId(isOpen ? null : sm.id)} className="flex-1 text-left flex items-center gap-2 min-w-0">
+                      {isOpen ? <ChevronDown className="w-4 h-4 text-accent" /> : <ChevronRight className="w-4 h-4 text-zinc-400" />}
                       <div className="min-w-0">
                         <div className="font-semibold text-sm text-white truncate">{sm.name}</div>
                         <div className="text-[11px] text-zinc-400">{visibleItems.length} ürün</div>
@@ -1033,18 +964,31 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                       type="button"
                       onClick={() =>
                         setPendingItems(
-                          visibleItems.map((i) => ({
-                            ...i,
-                            unitLabel: `${i.grams}g`,
-                            cookingState: i.cookingState || 'cooked',
-                            baseCookingState: i.cookingState || 'cooked',
-                            basePer100g: {
-                              kcal: Math.round((i.kcal / (i.grams || 100)) * 100),
-                              protein: Number(((i.protein / (i.grams || 100)) * 100).toFixed(1)),
-                              carbs: Number(((i.carbs / (i.grams || 100)) * 100).toFixed(1)),
-                              fat: Number(((i.fat / (i.grams || 100)) * 100).toFixed(1))
-                            }
-                          }))
+                          visibleItems.map((i: any) => {
+                            const cName = cleanName(i.name);
+                            const meta = getUnitsForFood(cName, i.isLiquid, i.grams || 100);
+                            return computeItem({
+                              id: crypto.randomUUID(),
+                              name: cName,
+                              units: meta.units,
+                              unitName: meta.units[0].name,
+                              quantity: 1,
+                              grams: i.grams || 100,
+                              cookingState: i.cookingState || 'cooked',
+                              kcal: i.kcal || 0,
+                              protein: i.protein || 0,
+                              carbs: i.carbs || 0,
+                              fat: i.fat || 0,
+                              source: normalizeSource(i.source),
+                              isLiquid: meta.isLiquid,
+                              basePer100g: {
+                                kcal: Math.round(((i.kcal || 0) / (i.grams || 100)) * 100),
+                                protein: Number((((i.protein || 0) / (i.grams || 100)) * 100).toFixed(1)),
+                                carbs: Number((((i.carbs || 0) / (i.grams || 100)) * 100).toFixed(1)),
+                                fat: Number((((i.fat || 0) / (i.grams || 100)) * 100).toFixed(1))
+                              }
+                            });
+                          })
                         )
                       }
                       className="px-2.5 py-1.5 bg-accent text-black font-bold rounded-lg text-xs"
@@ -1054,15 +998,10 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                   </div>
                   {isOpen && (
                     <div className="divide-y divide-zinc-800/70 border-t border-border bg-zinc-950/40">
-                      {sm.items.map((it, idx) =>
+                      {sm.items.map((it: any, idx: number) =>
                         removed.has(idx) ? null : (
-                          <div
-                            key={idx}
-                            className="px-3 py-2 flex items-center justify-between text-xs"
-                          >
-                            <span className="text-zinc-200 truncate">
-                              {it.name} ({it.grams}g)
-                            </span>
+                          <div key={idx} className="px-3 py-2 flex items-center justify-between text-xs">
+                            <span className="text-zinc-200 truncate">{cleanName(it.name)} ({it.grams}g)</span>
                             <button
                               type="button"
                               onClick={() =>
@@ -1084,85 +1023,37 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
               );
             })}
 
-            {frequentFoods.filter((x) => x.count >= 3).length > 0 && (
-              <div className="space-y-1.5">
-                <h4 className="text-xs font-semibold text-zinc-400 uppercase">3+ Kez Eklenenler</h4>
-                {frequentFoods
-                  .filter((x) => x.count >= 3)
-                  .map(({ count, sample }) => (
-                    <div
-                      key={sample.id}
-                      className="p-3 bg-card border border-border rounded-xl flex justify-between items-center gap-2"
-                    >
-                      <button
-                        type="button"
-                        onClick={() =>
-                          selectDatabaseProduct({
-                            name: sample.name,
-                            brand: sample.brand || '',
-                            cookingState: sample.cookingState || 'cooked',
-                            servingSizeGrams: sample.grams,
-                            source: sample.source,
-                            isLiquid: sample.isLiquid,
-                            defaultVolumeMl: sample.volumeMl,
-                            per100g: {
-                              kcal: Math.round(((sample.kcal || 0) / (sample.grams || 100)) * 100),
-                              protein: Number(
-                                (((sample.protein || 0) / (sample.grams || 100)) * 100).toFixed(1)
-                              ),
-                              carbs: Number(
-                                (((sample.carbs || 0) / (sample.grams || 100)) * 100).toFixed(1)
-                              ),
-                              fat: Number(
-                                (((sample.fat || 0) / (sample.grams || 100)) * 100).toFixed(1)
-                              )
-                            }
-                          })
-                        }
-                        className="flex-1 text-left"
-                      >
-                        <div className="text-sm text-white">{sample.name}</div>
-                        <div className="text-[11px] text-zinc-400">{count} kez eklendi</div>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => void promoteToCustomProduct(sample)}
-                        className="px-2 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-[10px] text-accent flex items-center gap-1"
-                      >
-                        <Star className="w-3 h-3" /> Kayıtlı Yap
-                      </button>
-                    </div>
-                  ))}
+            {frequentFoods.filter((x) => x.count >= 3).map(({ count, sample }) => (
+              <div key={sample.id} className="p-3 bg-card border border-border rounded-xl flex justify-between items-center gap-2">
+                <button type="button" onClick={() => selectDatabaseProduct(sample)} className="flex-1 text-left">
+                  <div className="text-sm text-white">{sample.name}</div>
+                  <div className="text-[11px] text-zinc-400">{count} kez eklendi</div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void saveItemToCustomProducts(sample)}
+                  className="px-2 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-[10px] text-accent flex items-center gap-1"
+                >
+                  <Star className="w-3 h-3" /> Kayıtlı Yap
+                </button>
               </div>
-            )}
+            ))}
           </div>
         )}
 
         {draftMealItems.length > 0 && (
           <div className="bg-zinc-900 border border-emerald-500/40 rounded-2xl p-3.5 space-y-2.5">
             <div className="flex justify-between items-center text-xs">
-              <span className="font-bold text-emerald-300">
-                Öğün Listesi ({draftMealItems.length} ürün)
-              </span>
-              <span className="font-extrabold text-white">
-                {Math.round(draftMealItems.reduce((s, x) => s + x.kcal, 0))} kcal
-              </span>
+              <span className="font-bold text-emerald-300">Eklenecek Öğün ({draftMealItems.length} ürün)</span>
+              <span className="font-extrabold text-white">{Math.round(draftMealItems.reduce((s, x) => s + x.kcal, 0))} kcal</span>
             </div>
             <div className="space-y-1.5 max-h-40 overflow-y-auto">
-              {draftMealItems.map((d, i) => (
-                <div
-                  key={i}
-                  className="flex justify-between items-center text-xs bg-zinc-950 px-2.5 py-1.5 rounded-lg"
-                >
+              {draftMealItems.map((d) => (
+                <div key={d.id} className="flex justify-between items-center text-xs bg-zinc-950 px-2.5 py-1.5 rounded-lg">
                   <span className="text-zinc-200 truncate">
-                    {d.name} ({d.grams}
-                    {d.isLiquid ? 'ml' : 'g'} • {d.kcal} kcal)
+                    {d.name} • {formatPortion(d.quantity, d.unitName, d.grams, d.isLiquid)} • {d.kcal} kcal
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setDraftMealItems((p) => p.filter((_, idx) => idx !== i))}
-                    className="text-rose-400 ml-2"
-                  >
+                  <button type="button" onClick={() => setDraftMealItems((p) => p.filter((x) => x.id !== d.id))} className="text-rose-400 ml-2">
                     ×
                   </button>
                 </div>
