@@ -1,11 +1,11 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node';
 import { GoogleGenAI, Type } from '@google/genai';
 
-// İstersen Vercel Env'de GEMINI_MODEL ile ezebilirsin; sırayla fallback yapar
+// Kapatılan gemini-2.0-flash çıkarıldı; gemini-3.8-flash öncelikli
 const CANDIDATE_MODELS = [
   process.env.GEMINI_MODEL,
-  'gemini-2.5-flash',
-  'gemini-2.0-flash'
+  'gemini-3.8-flash',
+  'gemini-2.5-flash'
 ].filter((m, i, arr): m is string => Boolean(m) && arr.indexOf(m) === i);
 
 function getErrorStatus(err: any): number {
@@ -15,6 +15,7 @@ function getErrorStatus(err: any): number {
   const msg = String(err?.message || '');
   if (msg.includes('429') || msg.includes('RESOURCE_EXHAUSTED')) return 429;
   if (msg.includes('503') || msg.includes('UNAVAILABLE') || msg.includes('high demand')) return 503;
+  if (msg.includes('404') || msg.includes('NOT_FOUND')) return 404;
   return 500;
 }
 
@@ -35,7 +36,6 @@ async function generateWithFallback(
     } catch (err: any) {
       lastErr = err;
       const status = getErrorStatus(err);
-      // Auth/kota dışı geçici hatalarda bir sonraki modele geç
       if (status === 401 || status === 403 || status === 400) {
         throw err;
       }
