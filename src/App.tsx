@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -16,17 +16,14 @@ import {
   Check,
   Search,
   Sparkles,
-  X
+  X,
+  ArrowRightLeft,
+  Calendar as CalendarIcon
 } from 'lucide-react';
 import { UserProfile, FoodLogEntry, LiquidLogEntry, WorkoutEntry, MealType } from './types';
 import { dbService, DEFAULT_PROFILE } from './services/db';
-import {
-  calculateTdeeStats,
-  searchFoodDatabase,
-  callAiApi,
-  getPortionPresetsForFood
-} from './services/apiClient';
-import { FoodLogger } from './components/FoodLogger';
+import { calculateTdeeStats, searchFoodDatabase, callAiApi } from './services/apiClient';
+import { FoodLogger, BasketItem, buildBasketItemFromRaw, computeBasketItem } from './components/FoodLogger';
 import { WorkoutLogger } from './components/WorkoutLogger';
 import { ProgressView } from './components/ProgressView';
 import { SettingsView } from './components/SettingsView';
@@ -50,17 +47,8 @@ function calculateBaseTdee(p: UserProfile): number {
   const h = p.heightCm || 0;
   const a = p.age || 0;
   if (!w || !h || !a) return 0;
-  const bmr =
-    p.gender === 'male'
-      ? 10 * w + 6.25 * h - 5 * a + 5
-      : 10 * w + 6.25 * h - 5 * a - 161;
-  const mult: Record<UserProfile['activityLevel'], number> = {
-    sedentary: 1.2,
-    light: 1.375,
-    moderate: 1.55,
-    active: 1.725,
-    very_active: 1.9
-  };
+  const bmr = p.gender === 'male' ? 10 * w + 6.25 * h - 5 * a + 5 : 10 * w + 6.25 * h - 5 * a - 161;
+  const mult: Record<UserProfile['activityLevel'], number> = { sedentary: 1.2, light: 1.375, moderate: 1.55, active: 1.725, very_active: 1.9 };
   return Math.round(bmr * (mult[p.activityLevel] || 1.55));
 }
 
@@ -73,6 +61,57 @@ function getMealEmoji(mealName: string): string {
   return '🥣';
 }
 
+function mealKeyFromName(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, '_');
+}
+
+const RingsSummary: React.FC<{
+  consumedKcal: number;
+  targetKcal: number;
+  proteinG: number;
+  proteinTargetG: number;
+  waterMl: number;
+  waterGoalMl: number;
+  reduceMotion: boolean;
+}> = ({ consumedKcal, targetKcal, proteinG, proteinTargetG, waterMl, waterGoalMl, reduceMotion }) => {
+  const ring = (val: number, goal: number, r: number) => {
+    const c = 2 * Math.PI * r;
+    const pct = Math.min(1, Math.max(0, val / Math.max(1, goal)));
+    return { c, offset: c * (1 - pct), over: val > goal };
+  };
+  const kcalR = ring(consumedKcal, targetKcal, 44);
+  const protR = ring(proteinG, proteinTargetG, 34);
+  const waterR = ring(waterMl, waterGoalMl, 24);
+  const tr = reduceMotion ? '' : 'transition-all duration-700 ease-out';
+
+  return (
+    <div className="flex items-center gap-4">
+      <svg width="108" height="108" viewBox="0 0 108 108" className="shrink-0 -rotate-90">
+        <circle cx="54" cy="54" r="44" fill="none" stroke="#18181b" strokeWidth="7" />
+        <circle cx="54" cy="54" r="44" fill="none" stroke={kcalR.over ? '#f43f5e' : '#34d399'} strokeWidth="7" strokeDasharray={kcalR.c} strokeDashoffset={kcalR.offset} strokeLinecap="round" className={tr} />
+        <circle cx="54" cy="54" r="34" fill="none" stroke="#18181b" strokeWidth="6" />
+        <circle cx="54" cy="54" r="34" fill="none" stroke={protR.over ? '#fb923c' : '#60a5fa'} strokeWidth="6" strokeDasharray={protR.c} strokeDashoffset={protR.offset} strokeLinecap="round" className={tr} />
+        <circle cx="54" cy="54" r="24" fill="none" stroke="#18181b" strokeWidth="6" />
+        <circle cx="54" cy="54" r="24" fill="none" stroke={waterR.over ? '#22d3ee' : '#38bdf8'} strokeWidth="6" strokeDasharray={waterR.c} strokeDashoffset={waterR.offset} strokeLinecap="round" className={tr} />
+      </svg>
+      <div className="flex-1 space-y-2 text-xs min-w-0">
+        <div className="flex justify-between items-center">
+          <span className="text-emerald-400 font-semibold">Kalori</span>
+          <span className={`font-bold ${kcalR.over ? 'text-rose-400' : 'text-white'}`}>{consumedKcal} / {targetKcal} {kcalR.over ? '!' : ''}</span>
+        </div>
+        <div className="flex justify-between items-center">
+          <span className="text-blue-400 font-semibold">Protein</span>
+          <span className={`font-bold ${protR.over ? 'text-amber-300' : 'text-white'}`}>{proteinG} / {proteinTargetG}g</span>
+        </div>
+        <div className="flex justify-between items-center">
+          <span className="text-sky-400 font-semibold">Su</span>
+          <span className="font-bold text-white">{(waterMl / 1000).toFixed(2)} / {(waterGoalMl / 1000).toFixed(2)} L</span>
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export default function App() {
   const todayStr = formatDate(new Date());
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
@@ -82,11 +121,24 @@ export default function App() {
   const [foodLogs, setFoodLogs] = useState<FoodLogEntry[]>([]);
   const [liquidLogs, setLiquidLogs] = useState<LiquidLogEntry[]>([]);
   const [workouts, setWorkouts] = useState<WorkoutEntry[]>([]);
+  const [monthFoodDays, setMonthFoodDays] = useState<Set<string>>(new Set());
+  const [monthWorkoutDays, setMonthWorkoutDays] = useState<Set<string>>(new Set());
+  const [calendarOpen, setCalendarOpen] = useState(false);
 
-  const [loggerMeal, setLoggerMeal] = useState<MealType | null>(null);
-  const [editingEntry, setEditingEntry] = useState<FoodLogEntry | null>(null);
+  // Sabit öğün kimlikleri (ad değişince yeni öğün oluşmaz; eski kayıtlar kayıpsız eşleşir)
+  const [mealAliases, setMealAliases] = useState<Record<string, MealType>>({});
+
+  const [loggerTarget, setLoggerTarget] = useState<{ mealId: string; mealName: MealType } | null>(null);
+  const [editingEntry, setEditingEntry] = useState<{ entry: FoodLogEntry; draft: BasketItem; manual: boolean } | null>(null);
+  const [movingEntry, setMovingEntry] = useState<FoodLogEntry | null>(null);
+  const [targetMealId, setTargetMealId] = useState('');
+  const [targetMealName, setTargetMealName] = useState<MealType>('Öğün 1');
 
   const [liquidAdjustMl, setLiquidAdjustMl] = useState('250');
+  const [waterWave, setWaterWave] = useState(false);
+  const [celebrationMsg, setCelebrationMsg] = useState('');
+  const [reduceMotion, setReduceMotion] = useState<boolean>(() => localStorage.getItem('makrotakip_reduce_motion') === '1');
+
   const [showDrinkPanel, setShowDrinkPanel] = useState(false);
   const [drinkQuery, setDrinkQuery] = useState('');
   const [drinkMatches, setDrinkMatches] = useState<any[]>([]);
@@ -98,21 +150,34 @@ export default function App() {
   const [drinkFat, setDrinkFat] = useState('0');
   const [drinkLoading, setDrinkLoading] = useState(false);
 
+  const prevGoalsRef = useRef({ water: false, protein: false });
+
+  useEffect(() => {
+    localStorage.setItem('makrotakip_reduce_motion', reduceMotion ? '1' : '0');
+  }, [reduceMotion]);
+
   useEffect(() => {
     void refreshAll();
   }, [selectedDate]);
 
   async function refreshAll() {
-    const [prof, foods, liquids, wouts] = await Promise.all([
+    const [prof, foods, liquids, wouts, allFoods] = await Promise.all([
       dbService.getProfile(),
       dbService.getFoodLogsByDate(selectedDate),
       dbService.getLiquidLogsByDate(selectedDate),
-      dbService.getWorkoutsByDate(selectedDate)
+      dbService.getWorkoutsByDate(selectedDate),
+      dbService.getAllFoodLogs()
     ]);
     setProfile(prof);
-    setFoodLogs(foods);
-    setLiquidLogs(liquids);
-    setWorkouts(wouts);
+    setFoodLogs(foods || []);
+    setLiquidLogs(liquids || []);
+    setWorkouts(wouts || []);
+
+    const prefix = selectedDate.slice(0, 7);
+    setMonthFoodDays(new Set((allFoods || []).filter((x: any) => String(x.date || '').startsWith(prefix)).map((x: any) => x.date)));
+    const wDays = new Set<string>();
+    if ((wouts || []).length > 0) wDays.add(selectedDate);
+    setMonthWorkoutDays(wDays);
   }
 
   const consumedKcal = Math.round(foodLogs.reduce((s, x) => s + x.kcal, 0));
@@ -135,189 +200,132 @@ export default function App() {
   const bucketFillPct = Math.min(100, Math.round((waterMl / waterGoalMl) * 100));
   const isOverflowing = waterMl > waterGoalMl;
 
-  const dateLabel =
-    selectedDate === todayStr ? 'Bugün' : selectedDate > todayStr ? 'İleri Tarih' : 'Geçmiş Gün';
+  useEffect(() => {
+    if (selectedDate !== todayStr) return;
+    const celebKey = `makrotakip_celeb_${todayStr}`;
+    let seen: { water?: boolean; protein?: boolean } = {};
+    try { seen = JSON.parse(localStorage.getItem(celebKey) || '{}'); } catch {}
+
+    const waterHit = waterMl >= waterGoalMl && waterGoalMl > 0;
+    const proteinHit = consumedProtein >= (stats.proteinGrams || 0) && (stats.proteinGrams || 0) > 0;
+
+    if (waterHit && !prevGoalsRef.current.water && !seen.water) {
+      seen.water = true;
+      localStorage.setItem(celebKey, JSON.stringify(seen));
+      setCelebrationMsg('Günlük su hedefin tamamlandı.');
+      window.setTimeout(() => setCelebrationMsg(''), 2800);
+    } else if (proteinHit && !prevGoalsRef.current.protein && !seen.protein) {
+      seen.protein = true;
+      localStorage.setItem(celebKey, JSON.stringify(seen));
+      setCelebrationMsg('Günlük protein hedefin tamamlandı.');
+      window.setTimeout(() => setCelebrationMsg(''), 2800);
+    }
+    prevGoalsRef.current = { water: waterHit, protein: proteinHit };
+  }, [waterMl, waterGoalMl, consumedProtein, stats.proteinGrams, selectedDate, todayStr]);
+
+  const mealGroups = Array.from(
+    foodLogs.reduce((map, item) => {
+      const id = `meal_${mealKeyFromName(item.meal)}`;
+      const displayName = mealAliases[id] || item.meal;
+      const cur = map.get(id);
+      if (cur) cur.items.push(item);
+      else map.set(id, { mealId: id, mealName: displayName, rawMeal: item.meal, items: [item] });
+      return map;
+    }, new Map<string, { mealId: string; mealName: MealType; rawMeal: MealType; items: FoodLogEntry[] }>()).values()
+  );
 
   function openNextMealLogger() {
-    const existing = new Set(foodLogs.map((f) => f.meal));
-    const next =
-      ['Öğün 1', 'Öğün 2', 'Öğün 3', 'Öğün 4', 'Öğün 5'].find((m) => !existing.has(m)) ||
-      `Öğün ${existing.size + 1}`;
-    setLoggerMeal(next);
+    const existingIds = new Set(mealGroups.map((g) => g.mealId));
+    const idx = ['Öğün 1', 'Öğün 2', 'Öğün 3', 'Öğün 4', 'Öğün 5'].findIndex((m) => !existingIds.has(`meal_${mealKeyFromName(m)}`));
+    const name: MealType = idx >= 0 ? `Öğün ${idx + 1}` : `Öğün ${existingIds.size + 1}`;
+    setLoggerTarget({ mealId: `meal_${mealKeyFromName(name)}`, mealName: name });
+  }
+
+  async function renameMealGroup(mealId: string, currentName: string) {
+    const nextName = prompt('Öğün adını değiştir:', currentName)?.trim();
+    if (!nextName || nextName === currentName) return;
+    setMealAliases((prev) => ({ ...prev, [mealId]: nextName }));
   }
 
   async function addWater(ml: number) {
     if (!ml) return;
-    await dbService.addLiquidLog({
-      id: crypto.randomUUID(),
-      date: selectedDate,
-      type: 'water',
-      name: 'Su',
-      volumeMl: ml,
-      kcal: 0,
-      protein: 0,
-      carbs: 0,
-      fat: 0,
-      timestamp: Date.now()
-    });
+    await dbService.addLiquidLog({ id: crypto.randomUUID(), date: selectedDate, type: 'water', name: 'Su', volumeMl: ml, kcal: 0, protein: 0, carbs: 0, fat: 0, timestamp: Date.now() });
+    if (!reduceMotion) {
+      setWaterWave(true);
+      window.setTimeout(() => setWaterWave(false), 900);
+    }
     await refreshAll();
   }
 
   async function subtractWater(ml: number) {
-    const amount = Math.abs(ml);
-    const latest = liquidLogs
-      .filter((l) => l.type === 'water' && l.volumeMl > 0)
-      .sort((a, b) => b.timestamp - a.timestamp)[0];
+    const latest = liquidLogs.filter((l) => l.type === 'water' && l.volumeMl > 0).sort((a, b) => b.timestamp - a.timestamp)[0];
     if (!latest) return;
-    await dbService.adjustLiquidVolume(latest.id, -amount);
+    await dbService.adjustLiquidVolume(latest.id, -Math.abs(ml));
     await refreshAll();
   }
 
-  async function searchDrinkCatalog() {
-    setDrinkLoading(true);
-    try {
-      const list = await searchFoodDatabase({
-        query: drinkQuery.trim() || undefined,
-        onlyLiquids: true
-      });
-      setDrinkMatches(list);
-    } finally {
-      setDrinkLoading(false);
-    }
-  }
-
-  async function estimateDrinkWithAi() {
-    const q = drinkName.trim() || drinkQuery.trim();
-    if (!q) return;
-    setDrinkLoading(true);
-    try {
-      const res = await callAiApi(
-        { action: 'analyze_food', text: `${q} ${drinkMl || 250}ml` },
-        { timeoutMs: 18000, maxRetries: 0 }
-      );
-      const first = res.items?.[0];
-      if (first) {
-        setDrinkName(first.name || q);
-        setDrinkMl(String(first.volumeMl || first.grams || 250));
-        setDrinkKcal(String(Math.round(first.kcal || 0)));
-        setDrinkProtein(String(first.protein || 0));
-        setDrinkCarbs(String(first.carbs || 0));
-        setDrinkFat(String(first.fat || 0));
-      }
-    } finally {
-      setDrinkLoading(false);
-    }
-  }
-
-  async function saveDrinkEntry(e: React.FormEvent) {
-    e.preventDefault();
-    if (!drinkName.trim()) return;
-    await dbService.addLiquidLog({
-      id: crypto.randomUUID(),
-      date: selectedDate,
-      type: 'other',
-      name: drinkName.trim(),
-      volumeMl: Math.max(1, Number(drinkMl) || 250),
-      kcal: Math.max(0, Number(drinkKcal) || 0),
-      protein: Math.max(0, Number(drinkProtein) || 0),
-      carbs: Math.max(0, Number(drinkCarbs) || 0),
-      fat: Math.max(0, Number(drinkFat) || 0),
-      source: 'Veritabanı',
-      timestamp: Date.now()
+  function openEditorForLog(entry: FoodLogEntry) {
+    const draft = buildBasketItemFromRaw({
+      name: entry.name,
+      brand: entry.brand,
+      grams: entry.grams,
+      kcal: entry.kcal,
+      protein: entry.protein,
+      carbs: entry.carbs,
+      fat: entry.fat,
+      source: entry.source,
+      isLiquid: entry.isLiquid
     });
-    setDrinkName('');
-    setDrinkKcal('0');
-    setShowDrinkPanel(false);
-    await refreshAll();
+    setEditingEntry({ entry, draft, manual: false });
   }
 
   const [selYear, selMonth, selDay] = selectedDate.split('-');
-  function updateDateParts(y: string, m: string, d: string) {
-    const daysInMonth = new Date(Number(y), Number(m), 0).getDate();
-    const safeDay = String(Math.min(Number(d), daysInMonth)).padStart(2, '0');
-    setSelectedDate(`${y}-${m}-${safeDay}`);
-  }
-
-  const activeMeals: MealType[] = Array.from(new Set(foodLogs.map((f) => f.meal)));
+  const daysInSelectedMonth = new Date(Number(selYear), Number(selMonth), 0).getDate();
+  const firstWeekday = (new Date(Number(selYear), Number(selMonth) - 1, 1).getDay() + 6) % 7;
 
   return (
     <div className="min-h-screen bg-bg text-zinc-100 flex flex-col max-w-md mx-auto overflow-x-hidden">
       <header className="pt-safe px-4 pb-3 bg-card border-b border-border sticky top-0 z-20 space-y-2">
         <div className="flex items-center justify-between gap-2">
-          <button
-            type="button"
-            onClick={() => setSelectedDate(addDays(selectedDate, -1))}
-            className="p-2.5 bg-zinc-900 rounded-2xl text-zinc-300 shrink-0"
-          >
-            <ChevronLeft className="w-5 h-5" />
+          <button type="button" onClick={() => setSelectedDate(addDays(selectedDate, -1))} className="p-2.5 bg-zinc-900 rounded-2xl text-zinc-300"><ChevronLeft className="w-5 h-5" /></button>
+          <button type="button" onClick={() => setCalendarOpen((o) => !o)} className="px-3 py-2 bg-zinc-900 border border-zinc-700 rounded-2xl text-xs font-bold text-white flex items-center gap-2">
+            <CalendarIcon className="w-4 h-4 text-accent" /> {selDay}.{selMonth}.{selYear}
           </button>
-          <div className="flex items-center gap-1.5 min-w-0">
-            <select
-              value={selDay}
-              onChange={(e) => updateDateParts(selYear, selMonth, e.target.value)}
-              className="bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-bold text-white"
-            >
-              {Array.from({ length: 31 }, (_, i) => String(i + 1).padStart(2, '0')).map((d) => (
-                <option key={d} value={d}>
-                  {d}
-                </option>
-              ))}
-            </select>
-            <select
-              value={selMonth}
-              onChange={(e) => updateDateParts(selYear, e.target.value, selDay)}
-              className="bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-bold text-white"
-            >
-              {['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'].map((m) => (
-                <option key={m} value={m}>
-                  {m}
-                </option>
-              ))}
-            </select>
-            <select
-              value={selYear}
-              onChange={(e) => updateDateParts(e.target.value, selMonth, selDay)}
-              className="bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-bold text-white"
-            >
-              {['2024', '2025', '2026', '2027'].map((y) => (
-                <option key={y} value={y}>
-                  {y}
-                </option>
-              ))}
-            </select>
-          </div>
-          <button
-            type="button"
-            onClick={() => setSelectedDate(addDays(selectedDate, 1))}
-            className="p-2.5 bg-zinc-900 rounded-2xl text-zinc-300 shrink-0"
-          >
-            <ChevronRight className="w-5 h-5" />
-          </button>
+          <button type="button" onClick={() => setSelectedDate(addDays(selectedDate, 1))} className="p-2.5 bg-zinc-900 rounded-2xl text-zinc-300"><ChevronRight className="w-5 h-5" /></button>
         </div>
-        <div className="flex items-center justify-between text-[11px]">
-          <span className="text-accent font-semibold">{dateLabel}</span>
-          <div className="flex gap-1">
-            {[
-              ['Bugün', todayStr],
-              ['Dün', addDays(todayStr, -1)],
-              ['-7g', addDays(todayStr, -7)]
-            ].map(([label, d]) => (
-              <button
-                key={label}
-                type="button"
-                onClick={() => setSelectedDate(d)}
-                className={`px-2.5 py-1 rounded-lg border ${
-                  selectedDate === d
-                    ? 'bg-accent text-black border-accent font-bold'
-                    : 'bg-zinc-900 text-zinc-400 border-zinc-800'
-                }`}
-              >
-                {label}
-              </button>
-            ))}
+
+        {calendarOpen && (
+          <div className="bg-zinc-950 border border-zinc-800 rounded-2xl p-3 space-y-2">
+            <div className="grid grid-cols-7 text-center text-[10px] text-zinc-500">
+              {['Pt', 'Sa', 'Ça', 'Pe', 'Cu', 'Ct', 'Pa'].map((d) => <span key={d}>{d}</span>)}
+            </div>
+            <div className="grid grid-cols-7 gap-1 text-center text-xs">
+              {Array.from({ length: firstWeekday }).map((_, i) => <span key={`e_${i}`} />)}
+              {Array.from({ length: daysInSelectedMonth }, (_, i) => {
+                const dStr = `${selYear}-${selMonth}-${String(i + 1).padStart(2, '0')}`;
+                const hasFood = monthFoodDays.has(dStr);
+                const hasWorkout = monthWorkoutDays.has(dStr);
+                const active = dStr === selectedDate;
+                return (
+                  <button key={dStr} type="button" onClick={() => { setSelectedDate(dStr); setCalendarOpen(false); }} className={`py-1.5 rounded-xl flex flex-col items-center ${active ? 'bg-accent text-black font-bold' : 'bg-zinc-900 text-zinc-200'}`}>
+                    <span>{i + 1}</span>
+                    <span className="flex gap-0.5 h-1.5 items-center">
+                      {hasFood && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
+                      {hasWorkout && <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
+        )}
       </header>
+
+      {celebrationMsg && (
+        <div className="fixed top-20 inset-x-0 z-40 flex justify-center pointer-events-none px-4">
+          <div className="bg-emerald-950/95 border border-emerald-400 text-emerald-200 px-4 py-2 rounded-2xl text-xs font-bold shadow-lg">{celebrationMsg}</div>
+        </div>
+      )}
 
       <main className="flex-1 p-4 pb-28 space-y-4 min-w-0">
         {tab === 'diary' && (
@@ -325,399 +333,89 @@ export default function App() {
             <section className="bg-gradient-to-br from-card to-zinc-900 border border-border rounded-3xl p-4 space-y-4 shadow-lg">
               <div className="flex items-center justify-between">
                 <h1 className="text-sm font-bold text-white">Günün Özeti</h1>
-                <span className="text-[11px] text-zinc-400">
-                  Net fark: {netDiffKcal > 0 ? `+${netDiffKcal}` : netDiffKcal} kcal
-                </span>
+                <span className="text-[11px] text-zinc-400">Net fark: {netDiffKcal > 0 ? `+${netDiffKcal}` : netDiffKcal} kcal</span>
               </div>
+
+              <RingsSummary consumedKcal={consumedKcal} targetKcal={targetKcal} proteinG={consumedProtein} proteinTargetG={stats.proteinGrams} waterMl={waterMl} waterGoalMl={waterGoalMl} reduceMotion={reduceMotion} />
 
               <div className="grid grid-cols-4 gap-1.5 text-center">
-                <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-2">
-                  <div className="text-sm font-extrabold text-white">{targetKcal}</div>
-                  <div className="text-[10px] text-zinc-400">Hedef</div>
-                </div>
-                <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-2">
-                  <div className="text-sm font-extrabold text-emerald-400">{consumedKcal}</div>
-                  <div className="text-[10px] text-zinc-400">Alınan</div>
-                </div>
-                <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-2">
-                  <div className="text-sm font-extrabold text-amber-400">{totalBurnedKcal}</div>
-                  <div className="text-[10px] text-zinc-400">Yakılan</div>
-                </div>
-                <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-2">
-                  <div
-                    className={`text-sm font-extrabold ${
-                      remainingKcal >= 0 ? 'text-accent' : 'text-rose-400'
-                    }`}
-                  >
-                    {remainingKcal}
-                  </div>
-                  <div className="text-[10px] text-zinc-400">Kalan</div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-3 gap-2.5 text-[11px]">
-                <div>
-                  <span className="text-blue-400 font-semibold block truncate">
-                    Protein {consumedProtein}/{stats.proteinGrams}g
-                  </span>
-                  <div className="h-2 bg-zinc-950 rounded-full overflow-hidden mt-1">
-                    <div
-                      className="h-full bg-blue-500 rounded-full"
-                      style={{
-                        width: `${Math.min(100, (consumedProtein / (stats.proteinGrams || 1)) * 100)}%`
-                      }}
-                    />
-                  </div>
-                </div>
-                <div>
-                  <span className="text-amber-400 font-semibold block truncate">
-                    Karb {consumedCarbs}/{stats.carbsGrams}g
-                  </span>
-                  <div className="h-2 bg-zinc-950 rounded-full overflow-hidden mt-1">
-                    <div
-                      className="h-full bg-amber-500 rounded-full"
-                      style={{
-                        width: `${Math.min(100, (consumedCarbs / (stats.carbsGrams || 1)) * 100)}%`
-                      }}
-                    />
-                  </div>
-                </div>
-                <div>
-                  <span className="text-rose-400 font-semibold block truncate">
-                    Yağ {consumedFat}/{stats.fatGrams}g
-                  </span>
-                  <div className="h-2 bg-zinc-950 rounded-full overflow-hidden mt-1">
-                    <div
-                      className="h-full bg-rose-500 rounded-full"
-                      style={{
-                        width: `${Math.min(100, (consumedFat / (stats.fatGrams || 1)) * 100)}%`
-                      }}
-                    />
-                  </div>
-                </div>
+                <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-2"><div className="text-sm font-extrabold">{targetKcal}</div><div className="text-[10px] text-zinc-400">Hedef</div></div>
+                <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-2"><div className="text-sm font-extrabold text-emerald-400">{consumedKcal}</div><div className="text-[10px] text-zinc-400">Alınan</div></div>
+                <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-2"><div className="text-sm font-extrabold text-amber-400">{totalBurnedKcal}</div><div className="text-[10px] text-zinc-400">Yakılan</div></div>
+                <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-2"><div className={`text-sm font-extrabold ${remainingKcal >= 0 ? 'text-accent' : 'text-rose-400'}`}>{remainingKcal}</div><div className="text-[10px] text-zinc-400">Kalan</div></div>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={openNextMealLogger}
-                  className="py-3 bg-gradient-to-r from-emerald-400 to-teal-300 text-black font-extrabold rounded-2xl text-xs flex items-center justify-center gap-1.5 shadow-md"
-                >
-                  <Plus className="w-4 h-4" /> Öğün Ekle
-                </button>
-                <button
-                  type="button"
-                  onClick={async () => {
-                    const count = await dbService.copyYesterdayFood(
-                      addDays(selectedDate, -1),
-                      selectedDate
-                    );
-                    if (count === 0) alert('Dün için kayıtlı yemek bulunamadı.');
-                    else await refreshAll();
-                  }}
-                  className="py-3 text-xs text-zinc-100 bg-zinc-900/90 border border-zinc-700 hover:border-accent rounded-2xl flex items-center justify-center gap-1.5 font-semibold"
-                >
-                  <Copy className="w-3.5 h-3.5 text-accent" /> Dünü Kopyala
-                </button>
+                <button type="button" onClick={openNextMealLogger} className="py-3 bg-gradient-to-r from-emerald-400 to-teal-300 text-black font-extrabold rounded-2xl text-xs flex items-center justify-center gap-1.5"><Plus className="w-4 h-4" /> Öğün Ekle</button>
+                <button type="button" onClick={async () => { const c = await dbService.copyYesterdayFood(addDays(selectedDate, -1), selectedDate); if (!c) alert('Dün için kayıtlı yemek bulunamadı.'); else await refreshAll(); }} className="py-3 text-xs text-zinc-100 bg-zinc-900 border border-zinc-700 rounded-2xl flex items-center justify-center gap-1.5 font-semibold"><Copy className="w-3.5 h-3.5 text-accent" /> Dünü Kopyala</button>
               </div>
             </section>
 
             <section className="bg-card border border-border rounded-3xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-3">
                 <div className="relative w-14 h-16 shrink-0">
-                  {isOverflowing && (
-                    <span className="absolute -top-1.5 right-1 w-2.5 h-4 rounded-full bg-cyan-300 animate-bounce" />
-                  )}
                   <div className="w-full h-full rounded-b-xl border-2 border-sky-400/70 bg-zinc-950 overflow-hidden relative flex items-end">
-                    <div
-                      className={`w-full transition-all duration-500 ${
-                        isOverflowing ? 'bg-cyan-400/85' : 'bg-sky-500/75'
-                      }`}
-                      style={{ height: `${bucketFillPct}%` }}
-                    />
+                    <div className={`w-full ${reduceMotion ? '' : 'transition-all duration-700'} ${isOverflowing ? 'bg-cyan-400/85' : 'bg-sky-500/75'} ${waterWave ? 'animate-pulse' : ''}`} style={{ height: `${bucketFillPct}%` }} />
                   </div>
                 </div>
                 <div className="flex-1 min-w-0">
-                  <div className="flex items-center gap-1.5">
-                    <Droplets className="w-4 h-4 text-sky-400 shrink-0" />
-                    <span className="text-sm font-bold text-white truncate">
-                      {(waterMl / 1000).toFixed(2)} / {profile.waterGoalLiters} L Su
-                    </span>
-                  </div>
-                  <div className="text-[11px] text-zinc-400 truncate">
-                    Diğer Sıvılar: {(otherLiquidMl / 1000).toFixed(2)} L • %{bucketFillPct}
-                  </div>
+                  <div className="flex items-center gap-1.5"><Droplets className="w-4 h-4 text-sky-400 shrink-0" /><span className="text-sm font-bold text-white truncate">{(waterMl / 1000).toFixed(2)} / {profile.waterGoalLiters} L Su</span></div>
+                  <div className="text-[11px] text-zinc-400 truncate">Diğer Sıvılar: {(otherLiquidMl / 1000).toFixed(2)} L • %{bucketFillPct}</div>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => setShowDrinkPanel(!showDrinkPanel)}
-                  className="text-xs bg-zinc-900 border border-zinc-700 text-zinc-200 px-3 py-2.5 rounded-2xl flex items-center gap-1 shrink-0"
-                >
-                  <CupSoda className="w-3.5 h-3.5 text-amber-400" /> İçecek
-                </button>
+                <button type="button" onClick={() => setShowDrinkPanel(!showDrinkPanel)} className="text-xs bg-zinc-900 border border-zinc-700 text-zinc-200 px-3 py-2.5 rounded-2xl flex items-center gap-1 shrink-0"><CupSoda className="w-3.5 h-3.5 text-amber-400" /> İçecek</button>
               </div>
-
               <div className="flex gap-1.5">
-                <input
-                  type="number"
-                  value={liquidAdjustMl}
-                  onChange={(e) => setLiquidAdjustMl(e.target.value)}
-                  className="w-24 bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-2.5 text-xs text-white text-center font-bold"
-                  placeholder="ml"
-                />
-                <button
-                  type="button"
-                  onClick={() => void addWater(Math.max(1, Number(liquidAdjustMl) || 100))}
-                  className="flex-1 py-2.5 bg-sky-500/20 border border-sky-500/60 text-sky-300 rounded-xl text-xs font-bold"
-                >
-                  + Ekle
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void subtractWater(Math.max(1, Number(liquidAdjustMl) || 100))}
-                  className="flex-1 py-2.5 bg-rose-500/20 border border-rose-500/60 text-rose-300 rounded-xl text-xs font-bold"
-                >
-                  - Çıkar
-                </button>
+                <input type="number" value={liquidAdjustMl} onChange={(e) => setLiquidAdjustMl(e.target.value)} className="w-24 bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-2.5 text-xs text-white text-center font-bold" />
+                <button type="button" onClick={() => void addWater(Math.max(1, Number(liquidAdjustMl) || 100))} className="flex-1 py-2.5 bg-sky-500/20 border border-sky-500/60 text-sky-300 rounded-xl text-xs font-bold">+ Ekle</button>
+                <button type="button" onClick={() => void subtractWater(Math.max(1, Number(liquidAdjustMl) || 100))} className="flex-1 py-2.5 bg-rose-500/20 border border-rose-500/60 text-rose-300 rounded-xl text-xs font-bold">- Çıkar</button>
               </div>
-
               {showDrinkPanel && (
-                <div className="bg-zinc-900 p-3 rounded-2xl space-y-2.5 border border-zinc-700 text-xs">
-                  <div className="flex justify-between items-center">
-                    <span className="font-bold text-white">İçecek Ara / AI / Ekle</span>
-                    <button
-                      type="button"
-                      onClick={() => setShowDrinkPanel(false)}
-                      className="text-zinc-400"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
+                <div className="bg-zinc-900 p-3 rounded-2xl space-y-2 border border-zinc-700 text-xs">
                   <div className="flex gap-1.5">
-                    <input
-                      type="text"
-                      placeholder="Ayran, kefir, süt, kola..."
-                      value={drinkQuery}
-                      onChange={(e) => setDrinkQuery(e.target.value)}
-                      className="flex-1 bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-2 text-white min-w-0"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void searchDrinkCatalog()}
-                      className="px-2.5 bg-zinc-800 text-white rounded-xl flex items-center gap-1 shrink-0"
-                    >
-                      <Search className="w-3.5 h-3.5" /> Bul
-                    </button>
-                    <button
-                      type="button"
-                      disabled={drinkLoading}
-                      onClick={() => void estimateDrinkWithAi()}
-                      className="px-2.5 bg-accent text-black font-bold rounded-xl flex items-center gap-1 shrink-0"
-                    >
-                      <Sparkles className="w-3.5 h-3.5" /> AI
-                    </button>
+                    <input type="text" placeholder="Ayran, kefir, süt..." value={drinkQuery} onChange={(e) => setDrinkQuery(e.target.value)} className="flex-1 bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-2 text-white" />
+                    <button type="button" onClick={async () => { setDrinkLoading(true); try { setDrinkMatches(await searchFoodDatabase({ query: drinkQuery.trim() || undefined, onlyLiquids: true })); } finally { setDrinkLoading(false); } }} className="px-2.5 bg-zinc-800 text-white rounded-xl flex items-center gap-1"><Search className="w-3.5 h-3.5" /> Bul</button>
+                    <button type="button" disabled={drinkLoading} onClick={async () => { const q = drinkName.trim() || drinkQuery.trim(); if (!q) return; setDrinkLoading(true); try { const res = await callAiApi({ action: 'analyze_food', text: `${q} ${drinkMl || 250}ml` }, { timeoutMs: 18000, maxRetries: 0 }); const first = res.items?.[0]; if (first) { setDrinkName(first.name || q); setDrinkMl(String(first.volumeMl || first.grams || 250)); setDrinkKcal(String(Math.round(first.kcal || 0))); } } finally { setDrinkLoading(false); } }} className="px-2.5 bg-accent text-black font-bold rounded-xl flex items-center gap-1"><Sparkles className="w-3.5 h-3.5" /> AI</button>
                   </div>
-
-                  <div className="flex gap-1.5 overflow-x-auto pb-1">
-                    {[
-                      ['Bardak 200ml', 200],
-                      ['Kutu 330ml', 330],
-                      ['Şişe 500ml', 500]
-                    ].map(([lbl, vol]) => (
-                      <button
-                        key={lbl as string}
-                        type="button"
-                        onClick={() => setDrinkMl(String(vol))}
-                        className="px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-700 text-[10px] text-accent whitespace-nowrap"
-                      >
-                        {lbl}
-                      </button>
-                    ))}
-                  </div>
-
-                  {drinkMatches.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {drinkMatches.map((m) => (
-                        <button
-                          key={m.id}
-                          type="button"
-                          onClick={() => {
-                            const vol = m.defaultVolumeMl || 250;
-                            setDrinkName(m.name);
-                            setDrinkMl(String(vol));
-                            setDrinkKcal(String(Math.round((m.per100g.kcal * vol) / 100)));
-                            setDrinkProtein(
-                              String(Number(((m.per100g.protein * vol) / 100).toFixed(1)))
-                            );
-                            setDrinkCarbs(
-                              String(Number(((m.per100g.carbs * vol) / 100).toFixed(1)))
-                            );
-                            setDrinkFat(String(Number(((m.per100g.fat * vol) / 100).toFixed(1))));
-                          }}
-                          className="px-2.5 py-1 rounded-xl bg-zinc-800 text-zinc-200 text-[11px] border border-zinc-700"
-                        >
-                          {m.name}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  <form onSubmit={(e) => void saveDrinkEntry(e)} className="space-y-2">
-                    <input
-                      type="text"
-                      placeholder="İçecek adı"
-                      value={drinkName}
-                      onChange={(e) => setDrinkName(e.target.value)}
-                      className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-2 text-white"
-                    />
-                    <div className="grid grid-cols-2 gap-2">
-                      <div>
-                        <span className="text-[10px] text-zinc-400 block">Miktar (ml)</span>
-                        <input
-                          type="number"
-                          value={drinkMl}
-                          onChange={(e) => setDrinkMl(e.target.value)}
-                          className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-white"
-                        />
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-emerald-400 block">Kalori (kcal)</span>
-                        <input
-                          type="number"
-                          value={drinkKcal}
-                          onChange={(e) => setDrinkKcal(e.target.value)}
-                          className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-white"
-                        />
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-3 gap-2">
-                      <div>
-                        <span className="text-[10px] text-blue-400 block">Protein (g)</span>
-                        <input
-                          type="number"
-                          step="0.1"
-                          value={drinkProtein}
-                          onChange={(e) => setDrinkProtein(e.target.value)}
-                          className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-white"
-                        />
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-amber-400 block">Karb (g)</span>
-                        <input
-                          type="number"
-                          step="0.1"
-                          value={drinkCarbs}
-                          onChange={(e) => setDrinkCarbs(e.target.value)}
-                          className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-white"
-                        />
-                      </div>
-                      <div>
-                        <span className="text-[10px] text-rose-400 block">Yağ (g)</span>
-                        <input
-                          type="number"
-                          step="0.1"
-                          value={drinkFat}
-                          onChange={(e) => setDrinkFat(e.target.value)}
-                          className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-white"
-                        />
-                      </div>
-                    </div>
+                  {drinkMatches.map((m) => <button key={m.id} type="button" onClick={() => { setDrinkName(m.name); setDrinkKcal(String(m.per100g.kcal)); }} className="px-2.5 py-1 rounded-xl bg-zinc-800 text-zinc-200 text-[11px] mr-1">{m.name}</button>)}
+                  <form onSubmit={async (e) => { e.preventDefault(); if (!drinkName.trim()) return; await dbService.addLiquidLog({ id: crypto.randomUUID(), date: selectedDate, type: 'other', name: drinkName.trim(), volumeMl: Math.max(1, Number(drinkMl) || 250), kcal: Number(drinkKcal) || 0, protein: Number(drinkProtein) || 0, carbs: Number(drinkCarbs) || 0, fat: Number(drinkFat) || 0, source: 'Veritabanı', timestamp: Date.now() }); setShowDrinkPanel(false); await refreshAll(); }} className="space-y-2">
+                    <input type="text" placeholder="İçecek adı" value={drinkName} onChange={(e) => setDrinkName(e.target.value)} className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-2 text-white" />
                     <div className="flex gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setShowDrinkPanel(false)}
-                        className="flex-1 py-2.5 bg-zinc-800 text-zinc-300 rounded-xl font-semibold"
-                      >
-                        Kapat
-                      </button>
-                      <button
-                        type="submit"
-                        className="flex-[2] py-2.5 bg-accent text-black font-bold rounded-xl"
-                      >
-                        Kaydet
-                      </button>
+                      <button type="button" onClick={() => setShowDrinkPanel(false)} className="flex-1 py-2 bg-zinc-800 rounded-xl"><X className="w-4 h-4 mx-auto" /></button>
+                      <button type="submit" className="flex-[2] py-2 bg-accent text-black font-bold rounded-xl">Kaydet</button>
                     </div>
                   </form>
                 </div>
               )}
             </section>
 
-            {activeMeals.map((mealName) => {
-              const items = foodLogs.filter((f) => f.meal === mealName);
-              const mealKcal = Math.round(items.reduce((s, x) => s + x.kcal, 0));
-              const mealP = Math.round(items.reduce((s, x) => s + x.protein, 0) * 10) / 10;
-              const mealC = Math.round(items.reduce((s, x) => s + x.carbs, 0) * 10) / 10;
-              const mealF = Math.round(items.reduce((s, x) => s + x.fat, 0) * 10) / 10;
+            {mealGroups.map((grp) => {
+              const mealKcal = Math.round(grp.items.reduce((s, x) => s + x.kcal, 0));
               return (
-                <section
-                  key={mealName}
-                  className="bg-card border border-border rounded-3xl overflow-hidden"
-                >
-                  <div className="px-4 py-3 bg-zinc-900/70 border-b border-border flex justify-between items-start gap-2">
-                    <div className="min-w-0 flex items-center gap-2.5">
-                      <span className="text-xl shrink-0">{getMealEmoji(mealName)}</span>
+                <section key={grp.mealId} className="bg-card border border-border rounded-3xl overflow-hidden">
+                  <div className="px-4 py-3 bg-zinc-900/70 border-b border-border flex justify-between items-center gap-2">
+                    <button type="button" onClick={() => void renameMealGroup(grp.mealId, grp.mealName)} className="min-w-0 flex items-center gap-2.5 text-left">
+                      <span className="text-xl shrink-0">{getMealEmoji(grp.mealName)}</span>
                       <div className="min-w-0">
-                        <h3 className="font-bold text-sm text-white truncate">{mealName}</h3>
-                        <div className="text-xs text-emerald-400 font-semibold truncate">
-                          {mealKcal} kcal • P:{mealP}g K:{mealC}g Y:{mealF}g
-                        </div>
+                        <h3 className="font-bold text-sm text-white truncate">{grp.mealName}</h3>
+                        <div className="text-xs text-emerald-400 font-semibold">{mealKcal} kcal</div>
                       </div>
-                    </div>
+                    </button>
                     <div className="flex items-center gap-1.5 shrink-0">
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const title = prompt(`${mealName} hangi isimle kaydedilsin?`, mealName);
-                          if (!title) return;
-                          await dbService.saveMealTemplate({
-                            id: crypto.randomUUID(),
-                            name: title,
-                            items: items.map(({ id, date, meal, timestamp, ...rest }) => rest)
-                          });
-                        }}
-                        className="p-2 bg-zinc-800 text-zinc-300 rounded-xl"
-                      >
-                        <BookmarkPlus className="w-4 h-4" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setLoggerMeal(mealName)}
-                        className="px-3 py-2 bg-accent text-black font-bold rounded-xl text-xs flex items-center gap-1"
-                      >
-                        <Plus className="w-3.5 h-3.5" /> Ekle
-                      </button>
+                      <button type="button" onClick={async () => { const title = prompt('Şablon adı:', grp.mealName); if (!title) return; await dbService.saveMealTemplate({ id: crypto.randomUUID(), name: title, items: grp.items.map(({ id, date, meal, timestamp, ...rest }) => rest) }); }} className="p-2 bg-zinc-800 text-zinc-300 rounded-xl"><BookmarkPlus className="w-4 h-4" /></button>
+                      <button type="button" onClick={() => setLoggerTarget({ mealId: grp.mealId, mealName: grp.mealName })} className="px-3 py-2 bg-accent text-black font-bold rounded-xl text-xs flex items-center gap-1"><Plus className="w-3.5 h-3.5" /> Ekle</button>
                     </div>
                   </div>
                   <div className="divide-y divide-zinc-800/70">
-                    {items.map((item) => (
+                    {grp.items.map((item) => (
                       <div key={item.id} className="p-3 flex justify-between items-center gap-2">
                         <div className="min-w-0 flex-1">
                           <div className="font-medium text-sm text-white truncate">{item.name}</div>
-                          <div className="text-xs text-zinc-400 truncate">
-                            {item.grams}
-                            {item.isLiquid ? 'ml' : 'g'} •{' '}
-                            <strong className="text-emerald-400">{item.kcal} kcal</strong> (P:
-                            {item.protein}g K:{item.carbs}g Y:{item.fat}g)
-                          </div>
+                          <div className="text-xs text-zinc-400 truncate">{item.grams}{item.isLiquid ? 'ml' : 'g'} • <strong className="text-emerald-400">{item.kcal} kcal</strong></div>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setEditingEntry(item)}
-                            className="p-2 text-zinc-400 hover:text-accent"
-                          >
-                            <Edit3 className="w-4 h-4" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              await dbService.deleteFoodLog(item.id);
-                              await refreshAll();
-                            }}
-                            className="p-2 text-zinc-500 hover:text-red-400"
-                          >
-                            <Trash2 className="w-4 h-4" />
-                          </button>
+                          <button type="button" onClick={() => openEditorForLog(item)} className="p-2 text-zinc-400 hover:text-accent"><Edit3 className="w-4 h-4" /></button>
+                          <button type="button" onClick={() => { setMovingEntry(item); setTargetMealId(grp.mealId); setTargetMealName(grp.rawMeal); }} className="p-2 text-zinc-400 hover:text-sky-400"><ArrowRightLeft className="w-4 h-4" /></button>
+                          <button type="button" onClick={async () => { await dbService.deleteFoodLog(item.id); await refreshAll(); }} className="p-2 text-zinc-500 hover:text-red-400"><Trash2 className="w-4 h-4" /></button>
                         </div>
                       </div>
                     ))}
@@ -728,123 +426,69 @@ export default function App() {
           </>
         )}
 
-        {tab === 'workout' && (
-          <WorkoutLogger
-            date={selectedDate}
-            userWeightKg={profile.weightKg}
-            workouts={workouts}
-            onChanged={() => void refreshAll()}
-          />
-        )}
-        {tab === 'progress' && (
-          <ProgressView date={selectedDate} onProfileWeightUpdated={() => void refreshAll()} />
-        )}
+        {tab === 'workout' && <WorkoutLogger date={selectedDate} userWeightKg={profile.weightKg} workouts={workouts} onChanged={() => void refreshAll()} />}
+        {tab === 'progress' && <ProgressView date={selectedDate} onProfileWeightUpdated={() => void refreshAll()} />}
         {tab === 'settings' && (
-          <SettingsView profile={profile} tdee={baseTdee} onUpdated={() => void refreshAll()} />
+          <div className="space-y-3">
+            <label className="flex items-center justify-between bg-card border border-border rounded-2xl p-4 text-sm">
+              <span>Hareketi azalt (animasyonları kapat)</span>
+              <input type="checkbox" checked={reduceMotion} onChange={(e) => setReduceMotion(e.target.checked)} className="accent-emerald-400 w-4 h-4" />
+            </label>
+            <SettingsView profile={profile} tdee={baseTdee} onUpdated={() => void refreshAll()} />
+          </div>
         )}
       </main>
 
       {editingEntry && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="bg-card border border-border rounded-3xl p-4 w-full max-w-sm space-y-3">
-            <h3 className="font-bold text-sm text-white truncate">{editingEntry.name} — Düzenle</h3>
-            <div className="flex gap-1.5 overflow-x-auto pb-1">
-              {getPortionPresetsForFood(editingEntry.name, editingEntry.isLiquid).map((p) => (
-                <button
-                  key={p.label}
-                  type="button"
-                  onClick={() => {
-                    const ratio = editingEntry.grams > 0 ? p.amount / editingEntry.grams : 1;
-                    setEditingEntry({
-                      ...editingEntry,
-                      grams: p.amount,
-                      kcal: Math.round(editingEntry.kcal * ratio),
-                      protein: Number((editingEntry.protein * ratio).toFixed(1)),
-                      carbs: Number((editingEntry.carbs * ratio).toFixed(1)),
-                      fat: Number((editingEntry.fat * ratio).toFixed(1))
-                    });
-                  }}
-                  className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-[10px] text-accent whitespace-nowrap"
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-            <div className="flex gap-1.5">
-              {[0.5, 1.5, 2].map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => {
-                    const nextG = Math.max(1, Math.round(editingEntry.grams * m));
-                    const ratio = editingEntry.grams > 0 ? nextG / editingEntry.grams : 1;
-                    setEditingEntry({
-                      ...editingEntry,
-                      grams: nextG,
-                      kcal: Math.round(editingEntry.kcal * ratio),
-                      protein: Number((editingEntry.protein * ratio).toFixed(1)),
-                      carbs: Number((editingEntry.carbs * ratio).toFixed(1)),
-                      fat: Number((editingEntry.fat * ratio).toFixed(1))
-                    });
-                  }}
-                  className="px-3 py-1.5 rounded-xl bg-zinc-950 border border-emerald-700/60 text-[11px] text-emerald-300 font-bold"
-                >
-                  {m}x
-                </button>
-              ))}
-            </div>
-            <div className="grid grid-cols-2 gap-2 text-xs">
+          <div className="bg-card border border-border rounded-3xl p-4 w-full max-w-sm space-y-3 text-xs">
+            <h3 className="font-bold text-sm text-white truncate">{editingEntry.entry.name}</h3>
+            <div className="grid grid-cols-2 gap-2">
               <div>
-                <label className="text-zinc-400 block mb-1">Gramaj / ml</label>
-                <input
-                  type="number"
-                  value={editingEntry.grams}
-                  onChange={(e) => {
-                    const nextG = Math.max(0, Number(e.target.value) || 0);
-                    const ratio = editingEntry.grams > 0 ? nextG / editingEntry.grams : 1;
-                    setEditingEntry({
-                      ...editingEntry,
-                      grams: nextG,
-                      kcal: Math.round(editingEntry.kcal * ratio),
-                      protein: Number((editingEntry.protein * ratio).toFixed(1)),
-                      carbs: Number((editingEntry.carbs * ratio).toFixed(1)),
-                      fat: Number((editingEntry.fat * ratio).toFixed(1))
-                    });
-                  }}
-                  className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-2 text-white font-bold"
-                />
+                <label className="text-zinc-400 block mb-1">Miktar</label>
+                <input type="number" step="0.5" value={editingEntry.draft.quantity} onChange={(e) => setEditingEntry({ ...editingEntry, draft: computeBasketItem({ ...editingEntry.draft, quantity: Math.max(0, Number(e.target.value) || 0) }) })} className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-2 text-white font-bold" />
+                <div className="flex gap-1.5 mt-1.5">
+                  <button type="button" onClick={() => setEditingEntry({ ...editingEntry, draft: computeBasketItem({ ...editingEntry.draft, quantity: Number((editingEntry.draft.quantity * 0.5).toFixed(2)) }) })} className="flex-1 py-1.5 rounded-xl bg-zinc-950 border border-zinc-700 font-bold">½ katı</button>
+                  <button type="button" onClick={() => setEditingEntry({ ...editingEntry, draft: computeBasketItem({ ...editingEntry.draft, quantity: Number((editingEntry.draft.quantity * 2).toFixed(2)) }) })} className="flex-1 py-1.5 rounded-xl bg-zinc-950 border border-zinc-700 font-bold">2 katı</button>
+                </div>
               </div>
               <div>
-                <label className="text-zinc-400 block mb-1">Kcal</label>
-                <input
-                  type="number"
-                  value={editingEntry.kcal}
-                  onChange={(e) =>
-                    setEditingEntry({ ...editingEntry, kcal: Number(e.target.value) || 0 })
-                  }
-                  className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-2 text-emerald-400 font-bold"
-                />
+                <label className="text-zinc-400 block mb-1">Ölçü</label>
+                <select value={editingEntry.draft.unitName} onChange={(e) => setEditingEntry({ ...editingEntry, draft: computeBasketItem({ ...editingEntry.draft, unitName: e.target.value }) })} className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-2 text-white font-bold">
+                  {editingEntry.draft.units.map((u) => <option key={u.name} value={u.name}>{u.name} ({u.gramsOrMl}g)</option>)}
+                </select>
               </div>
             </div>
+            <div className="bg-zinc-950 rounded-xl p-2.5 flex justify-between text-emerald-400 font-bold">
+              <span>{editingEntry.draft.kcal} kcal</span>
+              <span>P:{editingEntry.draft.protein}g K:{editingEntry.draft.carbs}g Y:{editingEntry.draft.fat}g</span>
+            </div>
+            <button type="button" onClick={() => setEditingEntry({ ...editingEntry, manual: !editingEntry.manual })} className="w-full py-2 rounded-xl bg-zinc-900 border border-zinc-700 text-zinc-200 font-semibold">Değerleri elle düzelt</button>
+            {editingEntry.manual && (
+              <div className="grid grid-cols-4 gap-1.5">
+                {(['kcal', 'protein', 'carbs', 'fat'] as const).map((k) => (
+                  <input key={k} type="number" value={editingEntry.draft[k]} onChange={(e) => setEditingEntry({ ...editingEntry, draft: { ...editingEntry.draft, [k]: Number(e.target.value) || 0 } })} className="bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1.5 text-white text-center" />
+                ))}
+              </div>
+            )}
             <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => setEditingEntry(null)}
-                className="flex-1 py-2.5 bg-zinc-800 text-zinc-300 rounded-xl text-xs font-semibold"
-              >
-                İptal
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await dbService.addFoodLog(editingEntry);
-                  setEditingEntry(null);
-                  await refreshAll();
-                }}
-                className="flex-1 py-2.5 bg-accent text-black rounded-xl text-xs font-bold flex items-center justify-center gap-1"
-              >
-                <Check className="w-4 h-4" /> Kaydet
-              </button>
+              <button type="button" onClick={() => setEditingEntry(null)} className="flex-1 py-2.5 bg-zinc-800 rounded-xl">İptal</button>
+              <button type="button" onClick={async () => { const d = editingEntry.draft; await dbService.addFoodLog({ ...editingEntry.entry, grams: d.grams, kcal: d.kcal, protein: d.protein, carbs: d.carbs, fat: d.fat }); setEditingEntry(null); await refreshAll(); }} className="flex-1 py-2.5 bg-accent text-black font-bold rounded-xl flex items-center justify-center gap-1"><Check className="w-4 h-4" /> Kaydet</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {movingEntry && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="bg-card border border-border rounded-3xl p-4 w-full max-w-sm space-y-3 text-xs">
+            <h3 className="font-bold text-sm text-white">Ürünü Başka Öğüne Taşı</h3>
+            <select value={targetMealId} onChange={(e) => { const g = mealGroups.find((x) => x.mealId === e.target.value); setTargetMealId(e.target.value); if (g) setTargetMealName(g.rawMeal); }} className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-white">
+              {mealGroups.map((g) => <option key={g.mealId} value={g.mealId}>{g.mealName}</option>)}
+            </select>
+            <div className="flex gap-2">
+              <button type="button" onClick={() => setMovingEntry(null)} className="flex-1 py-2.5 bg-zinc-800 rounded-xl">İptal</button>
+              <button type="button" onClick={async () => { await dbService.addFoodLog({ ...movingEntry, meal: targetMealName }); setMovingEntry(null); await refreshAll(); }} className="flex-1 py-2.5 bg-accent text-black font-bold rounded-xl">Taşı</button>
             </div>
           </div>
         </div>
@@ -852,64 +496,21 @@ export default function App() {
 
       <nav className="fixed bottom-0 inset-x-0 max-w-md mx-auto bg-card/95 backdrop-blur border-t border-border pb-safe pt-2 px-3 z-30">
         <div className="grid grid-cols-5 items-center gap-1">
-          <button
-            type="button"
-            onClick={() => setTab('diary')}
-            className={`flex flex-col items-center py-1 rounded-xl ${
-              tab === 'diary' ? 'text-accent' : 'text-zinc-500'
-            }`}
-          >
-            <Utensils className="w-5 h-5" />
-            <span className="text-[11px] font-semibold mt-1">Bugün</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('workout')}
-            className={`flex flex-col items-center py-1 rounded-xl ${
-              tab === 'workout' ? 'text-accent' : 'text-zinc-500'
-            }`}
-          >
-            <Dumbbell className="w-5 h-5" />
-            <span className="text-[11px] font-semibold mt-1">Antrenman</span>
-          </button>
-          <div className="flex justify-center">
-            <button
-              type="button"
-              onClick={openNextMealLogger}
-              aria-label="Öğün Ekle"
-              className="-mt-6 w-14 h-14 rounded-full bg-gradient-to-r from-emerald-400 to-teal-300 text-black flex items-center justify-center shadow-lg shadow-emerald-500/25 active:scale-95"
-            >
-              <Plus className="w-7 h-7 stroke-[2.6]" />
-            </button>
-          </div>
-          <button
-            type="button"
-            onClick={() => setTab('progress')}
-            className={`flex flex-col items-center py-1 rounded-xl ${
-              tab === 'progress' ? 'text-accent' : 'text-zinc-500'
-            }`}
-          >
-            <TrendingUp className="w-5 h-5" />
-            <span className="text-[11px] font-semibold mt-1">İlerleme</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setTab('settings')}
-            className={`flex flex-col items-center py-1 rounded-xl ${
-              tab === 'settings' ? 'text-accent' : 'text-zinc-500'
-            }`}
-          >
-            <Settings className="w-5 h-5" />
-            <span className="text-[11px] font-semibold mt-1">Profil</span>
-          </button>
+          <button type="button" onClick={() => setTab('diary')} className={`flex flex-col items-center py-1 rounded-xl ${tab === 'diary' ? 'text-accent' : 'text-zinc-500'}`}><Utensils className="w-5 h-5" /><span className="text-[11px] font-semibold mt-1">Bugün</span></button>
+          <button type="button" onClick={() => setTab('workout')} className={`flex flex-col items-center py-1 rounded-xl ${tab === 'workout' ? 'text-accent' : 'text-zinc-500'}`}><Dumbbell className="w-5 h-5" /><span className="text-[11px] font-semibold mt-1">Antrenman</span></button>
+          <div className="flex justify-center"><button type="button" onClick={openNextMealLogger} aria-label="Öğün Ekle" className="-mt-6 w-14 h-14 rounded-full bg-gradient-to-r from-emerald-400 to-teal-300 text-black flex items-center justify-center shadow-lg"><Plus className="w-7 h-7 stroke-[2.6]" /></button></div>
+          <button type="button" onClick={() => setTab('progress')} className={`flex flex-col items-center py-1 rounded-xl ${tab === 'progress' ? 'text-accent' : 'text-zinc-500'}`}><TrendingUp className="w-5 h-5" /><span className="text-[11px] font-semibold mt-1">İlerleme</span></button>
+          <button type="button" onClick={() => setTab('settings')} className={`flex flex-col items-center py-1 rounded-xl ${tab === 'settings' ? 'text-accent' : 'text-zinc-500'}`}><Settings className="w-5 h-5" /><span className="text-[11px] font-semibold mt-1">Profil</span></button>
         </div>
       </nav>
 
-      {loggerMeal && (
+      {loggerTarget && (
         <FoodLogger
           date={selectedDate}
-          initialMeal={loggerMeal}
-          onClose={() => setLoggerMeal(null)}
+          mealId={loggerTarget.mealId}
+          initialMeal={loggerTarget.mealName}
+          existingMealLogs={foodLogs.filter((f) => mealKeyFromName(f.meal) === mealKeyFromName(loggerTarget.mealName))}
+          onClose={() => setLoggerTarget(null)}
           onSaved={() => void refreshAll()}
         />
       )}
