@@ -37,8 +37,7 @@ import {
   PortionUnit,
   resolveFoodPortions,
   saveFoodsToCache,
-  searchOfflineFoods,
-  TURKISH_OFFLINE_FOODS
+  searchOfflineFoods
 } from '../data/turkishFoods';
 
 interface Props {
@@ -54,6 +53,7 @@ interface PendingFoodItem {
   id: string;
   name: string;
   brand?: string;
+  imageUrl?: string;
   estimated?: boolean;
   categoryHint?: string;
   units: PortionUnit[];
@@ -78,6 +78,53 @@ interface PendingFoodItem {
 
 const DEFAULT_MEALS = ['Kahvaltı', 'Öğle', 'Akşam', 'Ara Öğün', 'Öğün 1', 'Öğün 2', 'Öğün 3', 'Öğün 4', 'Öğün 5'];
 
+function getCategoryEmoji(name: string, isLiquid?: boolean): string {
+  const n = normalizeSearchText(name);
+  if (
+    n.includes('domates') ||
+    n.includes('salatalik') ||
+    n.includes('patates') ||
+    n.includes('biber') ||
+    n.includes('patlican') ||
+    n.includes('kabak') ||
+    n.includes('ispanak') ||
+    n.includes('marul') ||
+    n.includes('cilek') ||
+    n.includes('elma') ||
+    n.includes('muz') ||
+    n.includes('kiraz') ||
+    n.includes('uzum')
+  ) {
+    return '🍅';
+  }
+  if (
+    n.includes('tavuk') ||
+    n.includes('et') ||
+    n.includes('biftek') ||
+    n.includes('kiyma') ||
+    n.includes('kofte') ||
+    n.includes('balik') ||
+    n.includes('somon') ||
+    n.includes('yumurta')
+  ) {
+    return '🍗';
+  }
+  if (
+    n.includes('ekmek') ||
+    n.includes('simit') ||
+    n.includes('lavas') ||
+    n.includes('pilav') ||
+    n.includes('makarna') ||
+    n.includes('yulaf')
+  ) {
+    return '🍞';
+  }
+  if (isLiquid || n.includes('sut') || n.includes('ayran') || n.includes('kefir') || n.includes('peynir') || n.includes('yogurt')) {
+    return '🥛';
+  }
+  return '🍽️';
+}
+
 function normalizeSource(raw: unknown): DataSourceType {
   const allowed: DataSourceType[] = ['Veritabanı', 'AI Tahmini', 'Etiket'];
   if (typeof raw === 'string' && (allowed as string[]).includes(raw)) {
@@ -94,15 +141,33 @@ function formatPortion(qty: number, unitName: string, total: number, isLiquid?: 
   return `${qText} ${unitName} (${rTotal} ${suffix})`;
 }
 
+const FoodThumb: React.FC<{ name: string; imageUrl?: string; isLiquid?: boolean }> = ({ name, imageUrl, isLiquid }) => {
+  const [broken, setBroken] = useState(false);
+  const emoji = getCategoryEmoji(name, isLiquid);
+  if (imageUrl && !broken) {
+    return (
+      <img
+        src={imageUrl}
+        alt={name}
+        onError={() => setBroken(true)}
+        className="w-11 h-11 rounded-xl object-cover bg-zinc-900 border border-zinc-800 shrink-0"
+      />
+    );
+  }
+  return (
+    <div className="w-11 h-11 rounded-xl bg-zinc-900 border border-zinc-800 flex items-center justify-center text-xl shrink-0">
+      {emoji}
+    </div>
+  );
+};
+
 export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSaved }) => {
   const [meal, setMeal] = useState(initialMeal);
   const [customMealInput, setCustomMealInput] = useState('');
   const [mode, setMode] = useState<'search' | 'ai_search' | 'photo' | 'label' | 'quick'>('search');
 
   const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<any[]>(() =>
-    [...loadCachedFoods(), ...TURKISH_OFFLINE_FOODS].slice(0, 50)
-  );
+  const [searchResults, setSearchResults] = useState<any[]>([]);
   const [customProducts, setCustomProducts] = useState<any[]>([]);
   const [savedMeals, setSavedMeals] = useState<any[]>([]);
   const [expandedMealId, setExpandedMealId] = useState<string | null>(null);
@@ -115,6 +180,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
   const [toast, setToast] = useState('');
   const [understoodText, setUnderstoodText] = useState('');
 
+  const topContainerRef = useRef<HTMLDivElement | null>(null);
   const analysisSeqRef = useRef(0);
   const [recordingTarget, setRecordingTarget] = useState<'search' | 'ai_search' | null>(null);
   const speechRecRef = useRef<any>(null);
@@ -131,6 +197,12 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
       speechRecRef.current?.stop?.();
     };
   }, []);
+
+  useEffect(() => {
+    if (pendingItems.length > 0) {
+      topContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }, [pendingItems.length]);
 
   function showToast(msg: string) {
     setToast(msg);
@@ -252,6 +324,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
       id: crypto.randomUUID(),
       name: cName,
       brand: i.brand || '',
+      imageUrl: i.imageUrl || '',
       estimated: Boolean(i.estimated),
       categoryHint: i.categoryHint,
       units: portion.units,
@@ -275,7 +348,12 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
   }
 
   function applyOfflineSearch(q: string) {
-    const hits = searchOfflineFoods(q);
+    const trimmed = q.trim();
+    if (trimmed.length < 2) {
+      setSearchResults([]);
+      return [];
+    }
+    const hits = searchOfflineFoods(trimmed);
     setSearchResults(hits.slice(0, 60));
     return hits;
   }
@@ -283,10 +361,15 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
   async function handleDatabaseSearch(e?: React.FormEvent) {
     if (e) e.preventDefault();
     const q = searchQuery.trim();
+    if (q.length < 2) {
+      setSearchResults([]);
+      setError('Aramak için en az 2 harf yaz.');
+      return;
+    }
     const localHits = applyOfflineSearch(q);
     setError('');
 
-    if (!q || !navigator.onLine) {
+    if (!navigator.onLine) {
       if (localHits.length === 0) setError('Katalogda eşleşme bulunamadı.');
       return;
     }
@@ -500,14 +583,14 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
   }
 
   return (
-    <div className="fixed inset-0 z-50 bg-bg flex flex-col pt-safe pb-safe overflow-y-auto">
-      <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-card sticky top-0 z-10 gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="font-bold text-base text-white">Besin Ekle</h2>
+    <div ref={topContainerRef} className="fixed inset-0 z-50 bg-zinc-950 flex flex-col pt-safe pb-safe overflow-y-auto overflow-x-hidden max-w-full">
+      <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-800 bg-zinc-900/95 sticky top-0 z-20 gap-2 min-w-0">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <h2 className="font-bold text-base text-white shrink-0">Besin Ekle</h2>
           <select
             value={meal}
             onChange={(e) => setMeal(e.target.value)}
-            className="bg-zinc-900 border border-zinc-700 text-accent text-xs font-semibold px-2 py-1 rounded-lg outline-none"
+            className="bg-zinc-950 border border-zinc-700 text-emerald-400 text-xs font-semibold px-2 py-1.5 rounded-xl outline-none max-w-[120px]"
           >
             {DEFAULT_MEALS.map((m) => (
               <option key={m} value={m}>{m}</option>
@@ -518,7 +601,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
             value={customMealInput}
             onChange={(e) => setCustomMealInput(e.target.value)}
             placeholder="Öğün adı"
-            className="bg-zinc-900 border border-zinc-700 text-xs text-zinc-200 px-2 py-1 rounded-lg w-24"
+            className="bg-zinc-950 border border-zinc-700 text-xs text-zinc-200 px-2 py-1.5 rounded-xl w-24 min-w-0"
           />
         </div>
         <button
@@ -527,13 +610,13 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
             cancelActiveAiRequest();
             onClose();
           }}
-          className="p-2 bg-zinc-900 border border-zinc-700 rounded-full text-zinc-300"
+          className="p-2 bg-zinc-800 border border-zinc-700 rounded-full text-zinc-200 shrink-0"
         >
           <X className="w-4 h-4" />
         </button>
       </div>
 
-      <div className="grid grid-cols-5 gap-1 p-2 bg-card border-b border-border text-[11px]">
+      <div className="grid grid-cols-5 gap-1 p-2 bg-zinc-900 border-b border-zinc-800 text-[11px]">
         {(
           [
             ['search', 'Ara', Search],
@@ -547,32 +630,32 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
             key={key}
             type="button"
             onClick={() => switchMode(key)}
-            className={`flex flex-col items-center py-2 rounded-xl ${
-              mode === key ? 'bg-accent text-black font-bold' : 'text-zinc-400 hover:bg-zinc-900'
+            className={`flex flex-col items-center py-2 rounded-xl min-w-0 ${
+              mode === key ? 'bg-emerald-400 text-black font-bold' : 'text-zinc-400 hover:bg-zinc-800'
             }`}
           >
             <Icon className="w-4 h-4 mb-1" />
-            {label}
+            <span className="truncate w-full text-center">{label}</span>
           </button>
         ))}
       </div>
 
-      <div className="p-4 flex-1 space-y-4">
+      <div className="p-4 flex-1 space-y-4 min-w-0">
         {toast && (
-          <div className="p-3 bg-emerald-950 border border-emerald-700 text-emerald-300 rounded-xl text-xs font-semibold">
+          <div className="p-3 bg-emerald-950 border border-emerald-700 text-emerald-300 rounded-2xl text-xs font-semibold">
             {toast}
           </div>
         )}
 
         {loading && (
-          <div className="p-3 bg-zinc-900 border border-accent/50 rounded-xl flex items-center justify-between text-xs text-accent">
+          <div className="p-3 bg-zinc-900 border border-emerald-400/50 rounded-2xl flex items-center justify-between text-xs text-emerald-400">
             <span className="flex items-center gap-2 font-semibold">
               <Loader2 className="w-4 h-4 animate-spin" /> Aranıyor...
             </span>
             <button
               type="button"
               onClick={stopCurrentAi}
-              className="px-2.5 py-1 rounded-lg bg-rose-950 text-rose-300 border border-rose-700 font-bold flex items-center gap-1"
+              className="px-2.5 py-1 rounded-xl bg-rose-950 text-rose-300 border border-rose-700 font-bold flex items-center gap-1"
             >
               <StopCircle className="w-3.5 h-3.5" /> Durdur
             </button>
@@ -580,12 +663,12 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
         )}
 
         {error && (
-          <div className="p-3 bg-red-950/60 border border-red-800 rounded-xl text-red-200 text-xs">
+          <div className="p-3 bg-red-950/60 border border-red-800 rounded-2xl text-red-200 text-xs">
             {error}
           </div>
         )}
         {understoodText && (
-          <div className="p-3 bg-zinc-900 border border-zinc-700 rounded-xl text-xs text-zinc-200">
+          <div className="p-3 bg-zinc-900 border border-zinc-700 rounded-2xl text-xs text-zinc-200">
             &quot;{understoodText}&quot;
           </div>
         )}
@@ -593,27 +676,30 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
         {pendingItems.length > 0 && (
           <div className="space-y-3">
             {pendingItems.map((item) => (
-              <div key={item.id} className="space-y-3 bg-card p-4 rounded-2xl border border-accent/50">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <h3 className="font-bold text-white text-sm">
-                      {item.name} {item.estimated ? <span className="text-[10px] text-amber-400">(tahmini)</span> : null}
-                    </h3>
-                    <span className="text-[11px] text-emerald-400 font-semibold">
-                      {formatPortion(item.quantity, item.unitName, item.grams, item.isLiquid)} • {item.kcal} kcal
-                    </span>
+              <div key={item.id} className="space-y-3 bg-zinc-900 p-4 rounded-2xl border border-emerald-400/50 min-w-0">
+                <div className="flex items-start justify-between gap-2 min-w-0">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <FoodThumb name={item.name} imageUrl={item.imageUrl} isLiquid={item.isLiquid} />
+                    <div className="min-w-0">
+                      <h3 className="font-bold text-white text-sm truncate">
+                        {item.name} {item.estimated ? <span className="text-[10px] text-amber-400">(tahmini)</span> : null}
+                      </h3>
+                      <span className="text-[11px] text-emerald-400 font-semibold block">
+                        {formatPortion(item.quantity, item.unitName, item.grams, item.isLiquid)} • {item.kcal} kcal
+                      </span>
+                    </div>
                   </div>
                   <button
                     type="button"
                     onClick={() => void saveItemToCustomProducts(item)}
-                    className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-[11px] text-accent flex items-center gap-1"
+                    className="px-2.5 py-1.5 rounded-xl bg-zinc-950 border border-zinc-700 text-[11px] text-emerald-400 flex items-center gap-1 shrink-0"
                   >
                     <Star className="w-3 h-3" /> Kaydet
                   </button>
                 </div>
 
                 <div className="grid grid-cols-2 gap-2">
-                  <div>
+                  <div className="min-w-0">
                     <label className="text-[11px] text-zinc-400 block mb-1">Miktar</label>
                     <input
                       type="number"
@@ -626,30 +712,42 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                           quantity: Math.max(0, Number(e.target.value) || 0)
                         }))
                       }
-                      className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2 text-sm font-bold text-white"
+                      className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2.5 text-sm font-bold text-white min-w-0"
                     />
-                    <div className="flex gap-1 mt-1.5">
-                      {[0.5, 1, 2].map((q) => (
-                        <button
-                          key={q}
-                          type="button"
-                          onClick={() => patchPendingItem(item.id, (prev) => ({ ...prev, quantity: q }))}
-                          className={`flex-1 py-1 rounded-lg text-[11px] border ${
-                            item.quantity === q ? 'bg-accent text-black border-accent font-bold' : 'bg-zinc-900 text-zinc-300 border-zinc-800'
-                          }`}
-                        >
-                          {q}
-                        </button>
-                      ))}
+                    <div className="flex gap-1.5 mt-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchPendingItem(item.id, (prev) => ({
+                            ...prev,
+                            quantity: Number((prev.quantity * 0.5).toFixed(2))
+                          }))
+                        }
+                        className="flex-1 py-2 rounded-xl text-xs border bg-zinc-950 text-zinc-200 border-zinc-700 font-semibold"
+                      >
+                        ½ katı
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          patchPendingItem(item.id, (prev) => ({
+                            ...prev,
+                            quantity: Number((prev.quantity * 2).toFixed(2))
+                          }))
+                        }
+                        className="flex-1 py-2 rounded-xl text-xs border bg-zinc-950 text-zinc-200 border-zinc-700 font-semibold"
+                      >
+                        2 katı
+                      </button>
                     </div>
                   </div>
 
-                  <div>
+                  <div className="min-w-0">
                     <label className="text-[11px] text-zinc-400 block mb-1">Ölçü</label>
                     <select
                       value={item.unitName}
                       onChange={(e) => patchPendingItem(item.id, (prev) => ({ ...prev, unitName: e.target.value }))}
-                      className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2 text-sm font-bold text-white"
+                      className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2.5 text-sm font-bold text-white min-w-0"
                     >
                       {item.units.map((u) => (
                         <option key={u.name} value={u.name}>
@@ -687,7 +785,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                       <select
                         value={item.milkType || 'lactose_free'}
                         onChange={(e) => patchPendingItem(item.id, (prev) => ({ ...prev, milkType: e.target.value }))}
-                        className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-white"
+                        className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-white min-w-0"
                       >
                         {Object.entries(MILK_PRESETS).map(([k, v]: any) => (
                           <option key={k} value={k}>{v.label}</option>
@@ -707,7 +805,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                       <select
                         value={item.oilType || 'olive_oil'}
                         onChange={(e) => patchPendingItem(item.id, (prev) => ({ ...prev, oilType: e.target.value as OilPresetKey }))}
-                        className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-white"
+                        className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-white min-w-0"
                       >
                         {(Object.entries(OIL_PRESETS) as [OilPresetKey, { label: string }][]).map(([k, v]) => (
                           <option key={k} value={k}>{v.label}</option>
@@ -734,7 +832,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                   <button
                     type="button"
                     onClick={() => setPendingItems((prev) => prev.filter((x) => x.id !== item.id))}
-                    className="flex-1 py-3 bg-zinc-800 text-zinc-300 font-semibold rounded-xl text-sm"
+                    className="flex-1 py-3 bg-zinc-800 text-zinc-300 font-semibold rounded-2xl text-sm"
                   >
                     Vazgeç
                   </button>
@@ -745,7 +843,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                       setPendingItems((prev) => prev.filter((x) => x.id !== item.id));
                       showToast(`"${item.name}" öğüne eklendi.`);
                     }}
-                    className="flex-[2] py-3 bg-accent text-black font-bold rounded-xl text-sm flex items-center justify-center gap-2"
+                    className="flex-[2] py-3 bg-emerald-400 text-black font-bold rounded-2xl text-sm flex items-center justify-center gap-2"
                   >
                     <Plus className="w-4 h-4" /> Öğüne Ekle
                   </button>
@@ -756,49 +854,58 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
         )}
 
         {mode === 'search' && pendingItems.length === 0 && (
-          <div className="space-y-3">
-            <form onSubmit={(e) => void handleDatabaseSearch(e)} className="flex gap-2">
-              <div className="relative flex-1">
+          <div className="space-y-3 min-w-0">
+            <form onSubmit={(e) => void handleDatabaseSearch(e)} className="flex gap-2 min-w-0">
+              <div className="relative flex-1 min-w-0">
                 <input
                   type="text"
-                  placeholder="Ara: patates, cilek, domates, whey..."
+                  placeholder="En az 2 harf yaz (domates, cilek...)"
                   value={searchQuery}
                   onChange={(e) => {
                     const val = e.target.value;
                     setSearchQuery(val);
                     applyOfflineSearch(val);
                   }}
-                  className="w-full bg-card border border-border rounded-xl px-3 py-3 pr-10 text-sm text-white outline-none focus:border-accent"
+                  className="w-full bg-zinc-900 border border-zinc-700 rounded-2xl px-3.5 py-3 pr-10 text-sm text-white outline-none focus:border-emerald-400 min-w-0"
                 />
                 <button
                   type="button"
                   onClick={() => toggleSpeechToText('search')}
-                  className={`absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-lg ${
-                    recordingTarget === 'search' ? 'bg-red-500 text-white' : 'text-accent'
+                  className={`absolute right-2 top-1/2 -translate-y-1/2 p-1.5 rounded-xl ${
+                    recordingTarget === 'search' ? 'bg-red-500 text-white' : 'text-emerald-400'
                   }`}
                 >
                   {recordingTarget === 'search' ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
                 </button>
               </div>
-              <button type="submit" className="px-4 bg-accent text-black font-bold rounded-xl text-sm">
+              <button type="submit" className="px-4 bg-emerald-400 text-black font-bold rounded-2xl text-sm shrink-0">
                 Ara
               </button>
             </form>
 
+            {searchQuery.trim().length < 2 && (
+              <div className="text-xs text-zinc-400 bg-zinc-900/70 border border-zinc-800 rounded-2xl p-4 text-center">
+                Arama sonuçlarını görmek için en az 2 harf yaz.
+              </div>
+            )}
+
             {searchResults.map((item) => (
-              <div key={item.id} className="p-3 bg-card border border-border rounded-xl flex justify-between items-center gap-2">
-                <button type="button" onClick={() => setPendingItems([buildPendingFromRaw(item)])} className="flex-1 text-left">
-                  <div className="font-semibold text-sm text-white">
-                    {cleanFoodName(item.name)} {item.estimated ? <span className="text-[10px] text-amber-400">(tahmini)</span> : null}
-                  </div>
-                  <div className="text-xs text-zinc-400">
-                    {item.brand} • 100{item.isLiquid ? 'ml' : 'g'}: {item.per100g.kcal} kcal
+              <div key={item.id} className="p-3 bg-zinc-900 border border-zinc-800 rounded-2xl flex justify-between items-center gap-2 min-w-0">
+                <button type="button" onClick={() => setPendingItems([buildPendingFromRaw(item)])} className="flex-1 text-left flex items-center gap-3 min-w-0">
+                  <FoodThumb name={item.name} imageUrl={item.imageUrl} isLiquid={item.isLiquid} />
+                  <div className="min-w-0">
+                    <div className="font-semibold text-sm text-white truncate">
+                      {cleanFoodName(item.name)} {item.estimated ? <span className="text-[10px] text-amber-400">(tahmini)</span> : null}
+                    </div>
+                    <div className="text-xs text-zinc-400 truncate">
+                      {item.brand} • 100{item.isLiquid ? 'ml' : 'g'}: {item.per100g.kcal} kcal
+                    </div>
                   </div>
                 </button>
                 <button
                   type="button"
                   onClick={() => void saveItemToCustomProducts(item)}
-                  className="p-2 rounded-lg bg-zinc-900 border border-zinc-700 text-accent"
+                  className="p-2 rounded-xl bg-zinc-950 border border-zinc-700 text-emerald-400 shrink-0"
                 >
                   <Star className="w-4 h-4" />
                 </button>
@@ -815,13 +922,13 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                 placeholder="Örn: 2 haşlanmış patates, 1 kase çilek..."
                 value={aiText}
                 onChange={(e) => setAiText(e.target.value)}
-                className="w-full bg-card border border-border rounded-xl p-3 pr-12 text-sm text-white outline-none focus:border-accent"
+                className="w-full bg-zinc-900 border border-zinc-700 rounded-2xl p-3.5 pr-12 text-sm text-white outline-none focus:border-emerald-400"
               />
               <button
                 type="button"
                 onClick={() => toggleSpeechToText('ai_search')}
                 className={`absolute right-2.5 top-2.5 p-2 rounded-xl border ${
-                  recordingTarget === 'ai_search' ? 'bg-red-500 text-white border-red-400' : 'bg-zinc-900 text-accent border-zinc-700'
+                  recordingTarget === 'ai_search' ? 'bg-red-500 text-white border-red-400' : 'bg-zinc-950 text-emerald-400 border-zinc-700'
                 }`}
               >
                 {recordingTarget === 'ai_search' ? <Square className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
@@ -831,7 +938,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
               type="button"
               disabled={loading || !aiText.trim()}
               onClick={() => void runAiFoodAnalysis()}
-              className="w-full py-3.5 bg-accent disabled:opacity-50 text-black font-bold rounded-xl flex items-center justify-center gap-2"
+              className="w-full py-3.5 bg-emerald-400 disabled:opacity-50 text-black font-bold rounded-2xl flex items-center justify-center gap-2"
             >
               <Sparkles className="w-5 h-5" /> AI ile Ara
             </button>
@@ -839,8 +946,8 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
         )}
 
         {mode === 'photo' && pendingItems.length === 0 && (
-          <label className="block border-2 border-dashed border-zinc-700 rounded-2xl p-8 bg-card text-center cursor-pointer hover:border-accent">
-            <Camera className="w-10 h-10 text-accent mx-auto mb-2" />
+          <label className="block border-2 border-dashed border-zinc-700 rounded-2xl p-8 bg-zinc-900 text-center cursor-pointer hover:border-emerald-400">
+            <Camera className="w-10 h-10 text-emerald-400 mx-auto mb-2" />
             <span className="font-semibold text-sm text-white block">Yemek Fotoğrafı Seç</span>
             <input type="file" accept="image/*" capture="environment" onChange={(e) => void handleFoodPhotoUpload(e)} className="hidden" />
           </label>
@@ -849,21 +956,21 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
         {mode === 'label' && pendingItems.length === 0 && (
           <div className="space-y-3">
             {!pendingLabel ? (
-              <label className="block border-2 border-dashed border-zinc-700 rounded-2xl p-8 bg-card text-center cursor-pointer hover:border-accent">
-                <Tag className="w-10 h-10 text-accent mx-auto mb-2" />
+              <label className="block border-2 border-dashed border-zinc-700 rounded-2xl p-8 bg-zinc-900 text-center cursor-pointer hover:border-emerald-400">
+                <Tag className="w-10 h-10 text-emerald-400 mx-auto mb-2" />
                 <span className="font-semibold text-sm text-white block">Etiket Fotoğrafı Seç</span>
                 <input type="file" accept="image/*" capture="environment" onChange={(e) => void handleLabelPhotoUpload(e)} className="hidden" />
               </label>
             ) : (
-              <div className="bg-card border border-accent/50 rounded-2xl p-4 space-y-3">
+              <div className="bg-zinc-900 border border-emerald-400/50 rounded-2xl p-4 space-y-3">
                 <input
                   type="text"
                   value={pendingLabel.name}
                   onChange={(e) => setPendingLabel({ ...pendingLabel, name: e.target.value })}
-                  className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-white"
+                  className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-3 py-2 text-sm text-white"
                 />
                 <div className="flex gap-2">
-                  <button type="button" onClick={() => setPendingLabel(null)} className="flex-1 py-3 bg-zinc-800 text-zinc-300 font-semibold rounded-xl text-sm">
+                  <button type="button" onClick={() => setPendingLabel(null)} className="flex-1 py-3 bg-zinc-800 text-zinc-300 font-semibold rounded-2xl text-sm">
                     Vazgeç
                   </button>
                   <button
@@ -872,7 +979,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                       await saveItemToCustomProducts(pendingLabel);
                       setPendingLabel(null);
                     }}
-                    className="flex-[2] py-3 bg-accent text-black font-bold rounded-xl text-sm"
+                    className="flex-[2] py-3 bg-emerald-400 text-black font-bold rounded-2xl text-sm"
                   >
                     Kayıtlı Ürünlerime Ekle
                   </button>
@@ -883,12 +990,15 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
         )}
 
         {mode === 'quick' && pendingItems.length === 0 && (
-          <div className="space-y-3">
+          <div className="space-y-3 min-w-0">
             {customProducts.map((cp) => (
-              <div key={cp.id} className="p-3 bg-card border border-border rounded-xl flex justify-between items-center gap-2">
-                <button type="button" onClick={() => setPendingItems([buildPendingFromRaw(cp)])} className="flex-1 text-left">
-                  <div className="text-sm font-semibold text-white">{cleanFoodName(cp.name)}</div>
-                  <div className="text-[11px] text-zinc-400">100g: {cp.per100g.kcal} kcal</div>
+              <div key={cp.id} className="p-3 bg-zinc-900 border border-zinc-800 rounded-2xl flex justify-between items-center gap-2 min-w-0">
+                <button type="button" onClick={() => setPendingItems([buildPendingFromRaw(cp)])} className="flex-1 text-left flex items-center gap-3 min-w-0">
+                  <FoodThumb name={cp.name} isLiquid={cp.isLiquid} />
+                  <div className="min-w-0">
+                    <div className="text-sm font-semibold text-white truncate">{cleanFoodName(cp.name)}</div>
+                    <div className="text-[11px] text-zinc-400">100g: {cp.per100g.kcal} kcal</div>
+                  </div>
                 </button>
                 <button
                   type="button"
@@ -896,7 +1006,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                     await dbService.deleteCustomProduct(cp.id);
                     await loadLocalLists();
                   }}
-                  className="p-1.5 text-rose-400"
+                  className="p-1.5 text-rose-400 shrink-0"
                 >
                   <Trash2 className="w-4 h-4" />
                 </button>
@@ -908,10 +1018,10 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
               const removed = new Set(removedTemplateItems[sm.id] || []);
               const visibleItems = sm.items.filter((_: any, idx: number) => !removed.has(idx));
               return (
-                <div key={sm.id} className="bg-card border border-border rounded-xl overflow-hidden">
-                  <div className="p-3 flex items-center justify-between gap-2">
+                <div key={sm.id} className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
+                  <div className="p-3 flex items-center justify-between gap-2 min-w-0">
                     <button type="button" onClick={() => setExpandedMealId(isOpen ? null : sm.id)} className="flex-1 text-left flex items-center gap-2 min-w-0">
-                      {isOpen ? <ChevronDown className="w-4 h-4 text-accent" /> : <ChevronRight className="w-4 h-4 text-zinc-400" />}
+                      {isOpen ? <ChevronDown className="w-4 h-4 text-emerald-400 shrink-0" /> : <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />}
                       <div className="min-w-0">
                         <div className="font-semibold text-sm text-white truncate">{sm.name}</div>
                         <div className="text-[11px] text-zinc-400">{visibleItems.length} ürün</div>
@@ -920,16 +1030,16 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                     <button
                       type="button"
                       onClick={() => setPendingItems(visibleItems.map((i: any) => buildPendingFromRaw(i)))}
-                      className="px-2.5 py-1.5 bg-accent text-black font-bold rounded-lg text-xs"
+                      className="px-2.5 py-1.5 bg-emerald-400 text-black font-bold rounded-xl text-xs shrink-0"
                     >
                       Seç
                     </button>
                   </div>
                   {isOpen && (
-                    <div className="divide-y divide-zinc-800/70 border-t border-border bg-zinc-950/40">
+                    <div className="divide-y divide-zinc-800/70 border-t border-zinc-800 bg-zinc-950/50">
                       {sm.items.map((it: any, idx: number) =>
                         removed.has(idx) ? null : (
-                          <div key={idx} className="px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                          <div key={idx} className="px-3 py-2 flex items-center justify-between gap-2 text-xs min-w-0">
                             <span className="text-zinc-200 truncate">
                               {cleanFoodName(it.name)} ({it.grams}g)
                             </span>
@@ -941,7 +1051,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                                   setDraftMealItems((prev) => [...prev, built]);
                                   showToast(`"${built.name}" öğüne eklendi.`);
                                 }}
-                                className="px-2 py-1 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold"
+                                className="px-2 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 font-semibold"
                               >
                                 Ekle
                               </button>
@@ -968,15 +1078,18 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
             })}
 
             {frequentFoods.filter((x) => x.count >= 3).map(({ count, sample }) => (
-              <div key={sample.id} className="p-3 bg-card border border-border rounded-xl flex justify-between items-center gap-2">
-                <button type="button" onClick={() => setPendingItems([buildPendingFromRaw(sample)])} className="flex-1 text-left">
-                  <div className="text-sm text-white">{sample.name}</div>
-                  <div className="text-[11px] text-zinc-400">{count} kez eklendi</div>
+              <div key={sample.id} className="p-3 bg-zinc-900 border border-zinc-800 rounded-2xl flex justify-between items-center gap-2 min-w-0">
+                <button type="button" onClick={() => setPendingItems([buildPendingFromRaw(sample)])} className="flex-1 text-left flex items-center gap-3 min-w-0">
+                  <FoodThumb name={sample.name} isLiquid={sample.isLiquid} />
+                  <div className="min-w-0">
+                    <div className="text-sm text-white truncate">{sample.name}</div>
+                    <div className="text-[11px] text-zinc-400">{count} kez eklendi</div>
+                  </div>
                 </button>
                 <button
                   type="button"
                   onClick={() => void saveItemToCustomProducts(sample)}
-                  className="px-2 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-[10px] text-accent flex items-center gap-1"
+                  className="px-2 py-1 rounded-xl bg-zinc-950 border border-zinc-700 text-[10px] text-emerald-400 flex items-center gap-1 shrink-0"
                 >
                   <Star className="w-3 h-3" /> Kayıtlı Yap
                 </button>
@@ -993,11 +1106,11 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
             </div>
             <div className="space-y-1.5 max-h-40 overflow-y-auto">
               {draftMealItems.map((d) => (
-                <div key={d.id} className="flex justify-between items-center text-xs bg-zinc-950 px-2.5 py-1.5 rounded-lg">
+                <div key={d.id} className="flex justify-between items-center text-xs bg-zinc-950 px-2.5 py-1.5 rounded-xl min-w-0">
                   <span className="text-zinc-200 truncate">
                     {d.name} • {formatPortion(d.quantity, d.unitName, d.grams, d.isLiquid)} • {d.kcal} kcal
                   </span>
-                  <button type="button" onClick={() => setDraftMealItems((p) => p.filter((x) => x.id !== d.id))} className="text-rose-400 ml-2">
+                  <button type="button" onClick={() => setDraftMealItems((p) => p.filter((x) => x.id !== d.id))} className="text-rose-400 ml-2 shrink-0">
                     ×
                   </button>
                 </div>
@@ -1006,7 +1119,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
             <button
               type="button"
               onClick={() => void saveDraftMealToDiary()}
-              className="w-full py-3 bg-gradient-to-r from-emerald-400 to-teal-300 text-black font-extrabold rounded-xl text-sm flex items-center justify-center gap-2"
+              className="w-full py-3 bg-gradient-to-r from-emerald-400 to-teal-300 text-black font-extrabold rounded-2xl text-sm flex items-center justify-center gap-2"
             >
               <Check className="w-4 h-4" /> Öğünü Kaydet
             </button>

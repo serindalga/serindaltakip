@@ -15,7 +15,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
   const results: any[] = [];
 
   try {
-    // 1. BARKOD ARAMASI (Open Food Facts)
     if (barcode && typeof barcode === 'string') {
       const offRes = await fetch(
         `https://world.openfoodfacts.org/api/v2/product/${encodeURIComponent(barcode)}.json`,
@@ -33,6 +32,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
             brand: p.brands || 'Open Food Facts',
             source: 'Veritabanı',
             databaseName: 'Open Food Facts (Barkod)',
+            imageUrl: p.image_front_small_url || p.image_front_url || '',
             servingSizeGrams: parseFloat(p.serving_quantity) || 100,
             per100g: {
               kcal: Number(kcal) || 0,
@@ -46,8 +46,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
       return res.status(200).json({ results });
     }
 
-    // 2. İSİMLE ARAMA (Önce USDA Foundation & SR Legacy, ardından Open Food Facts)
-    if (query && typeof query === 'string' && query.trim().length > 1) {
+    if (query && typeof query === 'string' && query.trim().length >= 2) {
       const q = query.trim();
       const usdaKey = process.env.USDA_API_KEY || 'DEMO_KEY';
 
@@ -61,7 +60,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         ).then((r) => r.json())
       ]);
 
-      // ÖNCE USDA FoodData Central (Foundation & SR Legacy)
       if (usdaResult.status === 'fulfilled' && Array.isArray(usdaResult.value.foods)) {
         for (const f of usdaResult.value.foods) {
           const nutrients = f.foodNutrients || [];
@@ -81,6 +79,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               brand: `USDA (${f.dataType || 'Temel Gıda'})`,
               source: 'Veritabanı',
               databaseName: 'USDA FoodData Central',
+              imageUrl: '',
               servingSizeGrams: 100,
               per100g: {
                 kcal: Math.round(kcal * 10) / 10,
@@ -93,7 +92,6 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
         }
       }
 
-      // SONRA Open Food Facts (Paketli Ürünler)
       if (offResult.status === 'fulfilled' && Array.isArray(offResult.value.products)) {
         for (const p of offResult.value.products) {
           const n = p.nutriments || {};
@@ -106,6 +104,7 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
               brand: p.brands || 'Paketli Ürün',
               source: 'Veritabanı',
               databaseName: 'Open Food Facts',
+              imageUrl: p.image_front_small_url || p.image_front_url || '',
               servingSizeGrams: parseFloat(p.serving_quantity) || 100,
               per100g: {
                 kcal: Math.round(Number(kcal) * 10) / 10,

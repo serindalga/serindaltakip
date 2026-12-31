@@ -64,6 +64,15 @@ function calculateBaseTdee(p: UserProfile): number {
   return Math.round(bmr * (mult[p.activityLevel] || 1.55));
 }
 
+function getMealEmoji(mealName: string): string {
+  const m = mealName.toLowerCase();
+  if (m.includes('kahvalt')) return '🍳';
+  if (m.includes('öğle') || m.includes('ogle')) return '🥗';
+  if (m.includes('akşam') || m.includes('aksam')) return '🍽️';
+  if (m.includes('ara')) return '🍎';
+  return '🥣';
+}
+
 export default function App() {
   const todayStr = formatDate(new Date());
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
@@ -114,7 +123,7 @@ export default function App() {
   const baseTdee = calculateBaseTdee(profile);
   const workoutKcal = Math.round(workouts.reduce((s, w) => s + w.estimatedCalories, 0));
   const totalBurnedKcal = baseTdee + workoutKcal;
-  const netBalanceKcal = consumedKcal - totalBurnedKcal;
+  const netDiffKcal = consumedKcal - totalBurnedKcal;
 
   const stats = calculateTdeeStats(profile);
   const targetKcal = profile.customCalorieTarget || totalBurnedKcal;
@@ -128,6 +137,14 @@ export default function App() {
 
   const dateLabel =
     selectedDate === todayStr ? 'Bugün' : selectedDate > todayStr ? 'İleri Tarih' : 'Geçmiş Gün';
+
+  function openNextMealLogger() {
+    const existing = new Set(foodLogs.map((f) => f.meal));
+    const next =
+      ['Öğün 1', 'Öğün 2', 'Öğün 3', 'Öğün 4', 'Öğün 5'].find((m) => !existing.has(m)) ||
+      `Öğün ${existing.size + 1}`;
+    setLoggerMeal(next);
+  }
 
   async function addWater(ml: number) {
     if (!ml) return;
@@ -224,21 +241,21 @@ export default function App() {
   const activeMeals: MealType[] = Array.from(new Set(foodLogs.map((f) => f.meal)));
 
   return (
-    <div className="min-h-screen bg-bg text-zinc-100 flex flex-col max-w-md mx-auto">
+    <div className="min-h-screen bg-bg text-zinc-100 flex flex-col max-w-md mx-auto overflow-x-hidden">
       <header className="pt-safe px-4 pb-3 bg-card border-b border-border sticky top-0 z-20 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
             onClick={() => setSelectedDate(addDays(selectedDate, -1))}
-            className="p-2 bg-zinc-900 rounded-xl text-zinc-300"
+            className="p-2.5 bg-zinc-900 rounded-2xl text-zinc-300 shrink-0"
           >
             <ChevronLeft className="w-5 h-5" />
           </button>
-          <div className="flex items-center gap-1.5">
+          <div className="flex items-center gap-1.5 min-w-0">
             <select
               value={selDay}
               onChange={(e) => updateDateParts(selYear, selMonth, e.target.value)}
-              className="bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs font-bold text-white"
+              className="bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-bold text-white"
             >
               {Array.from({ length: 31 }, (_, i) => String(i + 1).padStart(2, '0')).map((d) => (
                 <option key={d} value={d}>
@@ -249,7 +266,7 @@ export default function App() {
             <select
               value={selMonth}
               onChange={(e) => updateDateParts(selYear, e.target.value, selDay)}
-              className="bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs font-bold text-white"
+              className="bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-bold text-white"
             >
               {['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12'].map((m) => (
                 <option key={m} value={m}>
@@ -260,7 +277,7 @@ export default function App() {
             <select
               value={selYear}
               onChange={(e) => updateDateParts(e.target.value, selMonth, selDay)}
-              className="bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1 text-xs font-bold text-white"
+              className="bg-zinc-900 border border-zinc-700 rounded-xl px-2 py-1.5 text-xs font-bold text-white"
             >
               {['2024', '2025', '2026', '2027'].map((y) => (
                 <option key={y} value={y}>
@@ -272,7 +289,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setSelectedDate(addDays(selectedDate, 1))}
-            className="p-2 bg-zinc-900 rounded-xl text-zinc-300"
+            className="p-2.5 bg-zinc-900 rounded-2xl text-zinc-300 shrink-0"
           >
             <ChevronRight className="w-5 h-5" />
           </button>
@@ -289,7 +306,7 @@ export default function App() {
                 key={label}
                 type="button"
                 onClick={() => setSelectedDate(d)}
-                className={`px-2 py-0.5 rounded border ${
+                className={`px-2.5 py-1 rounded-lg border ${
                   selectedDate === d
                     ? 'bg-accent text-black border-accent font-bold'
                     : 'bg-zinc-900 text-zinc-400 border-zinc-800'
@@ -302,45 +319,50 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 p-4 pb-24 space-y-4">
+      <main className="flex-1 p-4 pb-28 space-y-4 min-w-0">
         {tab === 'diary' && (
           <>
-            <section className="bg-gradient-to-br from-card to-zinc-900 border border-border rounded-2xl p-4 space-y-4 shadow-lg">
-              <div className="grid grid-cols-3 text-center items-center">
-                <div>
-                  <div className="text-lg font-extrabold text-white">{consumedKcal}</div>
-                  <div className="text-[11px] text-zinc-400">Alınan</div>
+            <section className="bg-gradient-to-br from-card to-zinc-900 border border-border rounded-3xl p-4 space-y-4 shadow-lg">
+              <div className="flex items-center justify-between">
+                <h1 className="text-sm font-bold text-white">Günün Özeti</h1>
+                <span className="text-[11px] text-zinc-400">
+                  Net fark: {netDiffKcal > 0 ? `+${netDiffKcal}` : netDiffKcal} kcal
+                </span>
+              </div>
+
+              <div className="grid grid-cols-4 gap-1.5 text-center">
+                <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-2">
+                  <div className="text-sm font-extrabold text-white">{targetKcal}</div>
+                  <div className="text-[10px] text-zinc-400">Hedef</div>
                 </div>
-                <div className="border-x border-zinc-800 px-2">
+                <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-2">
+                  <div className="text-sm font-extrabold text-emerald-400">{consumedKcal}</div>
+                  <div className="text-[10px] text-zinc-400">Alınan</div>
+                </div>
+                <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-2">
+                  <div className="text-sm font-extrabold text-amber-400">{totalBurnedKcal}</div>
+                  <div className="text-[10px] text-zinc-400">Yakılan</div>
+                </div>
+                <div className="bg-zinc-950/80 border border-zinc-800 rounded-2xl p-2">
                   <div
-                    className={`text-2xl font-black ${
+                    className={`text-sm font-extrabold ${
                       remainingKcal >= 0 ? 'text-accent' : 'text-rose-400'
                     }`}
                   >
                     {remainingKcal}
                   </div>
-                  <div className="text-[11px] text-zinc-400">Kalan</div>
-                </div>
-                <div>
-                  <div
-                    className={`text-lg font-extrabold ${
-                      netBalanceKcal <= 0 ? 'text-emerald-400' : 'text-amber-400'
-                    }`}
-                  >
-                    {netBalanceKcal > 0 ? `+${netBalanceKcal}` : netBalanceKcal}
-                  </div>
-                  <div className="text-[11px] text-zinc-400">Denge</div>
+                  <div className="text-[10px] text-zinc-400">Kalan</div>
                 </div>
               </div>
 
               <div className="grid grid-cols-3 gap-2.5 text-[11px]">
                 <div>
-                  <span className="text-blue-400 font-semibold block">
+                  <span className="text-blue-400 font-semibold block truncate">
                     Protein {consumedProtein}/{stats.proteinGrams}g
                   </span>
                   <div className="h-2 bg-zinc-950 rounded-full overflow-hidden mt-1">
                     <div
-                      className="h-full bg-blue-500"
+                      className="h-full bg-blue-500 rounded-full"
                       style={{
                         width: `${Math.min(100, (consumedProtein / (stats.proteinGrams || 1)) * 100)}%`
                       }}
@@ -348,12 +370,12 @@ export default function App() {
                   </div>
                 </div>
                 <div>
-                  <span className="text-amber-400 font-semibold block">
+                  <span className="text-amber-400 font-semibold block truncate">
                     Karb {consumedCarbs}/{stats.carbsGrams}g
                   </span>
                   <div className="h-2 bg-zinc-950 rounded-full overflow-hidden mt-1">
                     <div
-                      className="h-full bg-amber-500"
+                      className="h-full bg-amber-500 rounded-full"
                       style={{
                         width: `${Math.min(100, (consumedCarbs / (stats.carbsGrams || 1)) * 100)}%`
                       }}
@@ -361,12 +383,12 @@ export default function App() {
                   </div>
                 </div>
                 <div>
-                  <span className="text-rose-400 font-semibold block">
+                  <span className="text-rose-400 font-semibold block truncate">
                     Yağ {consumedFat}/{stats.fatGrams}g
                   </span>
                   <div className="h-2 bg-zinc-950 rounded-full overflow-hidden mt-1">
                     <div
-                      className="h-full bg-rose-500"
+                      className="h-full bg-rose-500 rounded-full"
                       style={{
                         width: `${Math.min(100, (consumedFat / (stats.fatGrams || 1)) * 100)}%`
                       }}
@@ -378,14 +400,7 @@ export default function App() {
               <div className="grid grid-cols-2 gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    const existing = new Set(foodLogs.map((f) => f.meal));
-                    const next =
-                      ['Öğün 1', 'Öğün 2', 'Öğün 3', 'Öğün 4', 'Öğün 5'].find(
-                        (m) => !existing.has(m)
-                      ) || `Öğün ${existing.size + 1}`;
-                    setLoggerMeal(next);
-                  }}
+                  onClick={openNextMealLogger}
                   className="py-3 bg-gradient-to-r from-emerald-400 to-teal-300 text-black font-extrabold rounded-2xl text-xs flex items-center justify-center gap-1.5 shadow-md"
                 >
                   <Plus className="w-4 h-4" /> Öğün Ekle
@@ -407,7 +422,7 @@ export default function App() {
               </div>
             </section>
 
-            <section className="bg-card border border-border rounded-2xl p-4 space-y-3">
+            <section className="bg-card border border-border rounded-3xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-3">
                 <div className="relative w-14 h-16 shrink-0">
                   {isOverflowing && (
@@ -424,19 +439,19 @@ export default function App() {
                 </div>
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-1.5">
-                    <Droplets className="w-4 h-4 text-sky-400" />
-                    <span className="text-sm font-bold text-white">
+                    <Droplets className="w-4 h-4 text-sky-400 shrink-0" />
+                    <span className="text-sm font-bold text-white truncate">
                       {(waterMl / 1000).toFixed(2)} / {profile.waterGoalLiters} L Su
                     </span>
                   </div>
-                  <div className="text-[11px] text-zinc-400">
+                  <div className="text-[11px] text-zinc-400 truncate">
                     Diğer Sıvılar: {(otherLiquidMl / 1000).toFixed(2)} L • %{bucketFillPct}
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowDrinkPanel(!showDrinkPanel)}
-                  className="text-xs bg-zinc-900 border border-zinc-700 text-zinc-200 px-3 py-2 rounded-xl flex items-center gap-1 shrink-0"
+                  className="text-xs bg-zinc-900 border border-zinc-700 text-zinc-200 px-3 py-2.5 rounded-2xl flex items-center gap-1 shrink-0"
                 >
                   <CupSoda className="w-3.5 h-3.5 text-amber-400" /> İçecek
                 </button>
@@ -447,27 +462,27 @@ export default function App() {
                   type="number"
                   value={liquidAdjustMl}
                   onChange={(e) => setLiquidAdjustMl(e.target.value)}
-                  className="w-24 bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-2 text-xs text-white text-center font-bold"
+                  className="w-24 bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-2.5 text-xs text-white text-center font-bold"
                   placeholder="ml"
                 />
                 <button
                   type="button"
                   onClick={() => void addWater(Math.max(1, Number(liquidAdjustMl) || 100))}
-                  className="flex-1 py-2 bg-sky-500/20 border border-sky-500/60 text-sky-300 rounded-xl text-xs font-bold"
+                  className="flex-1 py-2.5 bg-sky-500/20 border border-sky-500/60 text-sky-300 rounded-xl text-xs font-bold"
                 >
                   + Ekle
                 </button>
                 <button
                   type="button"
                   onClick={() => void subtractWater(Math.max(1, Number(liquidAdjustMl) || 100))}
-                  className="flex-1 py-2 bg-rose-500/20 border border-rose-500/60 text-rose-300 rounded-xl text-xs font-bold"
+                  className="flex-1 py-2.5 bg-rose-500/20 border border-rose-500/60 text-rose-300 rounded-xl text-xs font-bold"
                 >
                   - Çıkar
                 </button>
               </div>
 
               {showDrinkPanel && (
-                <div className="bg-zinc-900 p-3 rounded-xl space-y-2.5 border border-zinc-700 text-xs">
+                <div className="bg-zinc-900 p-3 rounded-2xl space-y-2.5 border border-zinc-700 text-xs">
                   <div className="flex justify-between items-center">
                     <span className="font-bold text-white">İçecek Ara / AI / Ekle</span>
                     <button
@@ -484,12 +499,12 @@ export default function App() {
                       placeholder="Ayran, kefir, süt, kola..."
                       value={drinkQuery}
                       onChange={(e) => setDrinkQuery(e.target.value)}
-                      className="flex-1 bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-2 text-white"
+                      className="flex-1 bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-2 text-white min-w-0"
                     />
                     <button
                       type="button"
                       onClick={() => void searchDrinkCatalog()}
-                      className="px-2.5 bg-zinc-800 text-white rounded-lg flex items-center gap-1"
+                      className="px-2.5 bg-zinc-800 text-white rounded-xl flex items-center gap-1 shrink-0"
                     >
                       <Search className="w-3.5 h-3.5" /> Bul
                     </button>
@@ -497,7 +512,7 @@ export default function App() {
                       type="button"
                       disabled={drinkLoading}
                       onClick={() => void estimateDrinkWithAi()}
-                      className="px-2.5 bg-accent text-black font-bold rounded-lg flex items-center gap-1"
+                      className="px-2.5 bg-accent text-black font-bold rounded-xl flex items-center gap-1 shrink-0"
                     >
                       <Sparkles className="w-3.5 h-3.5" /> AI
                     </button>
@@ -513,7 +528,7 @@ export default function App() {
                         key={lbl as string}
                         type="button"
                         onClick={() => setDrinkMl(String(vol))}
-                        className="px-2.5 py-1 rounded bg-zinc-950 border border-zinc-700 text-[10px] text-accent whitespace-nowrap"
+                        className="px-2.5 py-1 rounded-lg bg-zinc-950 border border-zinc-700 text-[10px] text-accent whitespace-nowrap"
                       >
                         {lbl}
                       </button>
@@ -539,7 +554,7 @@ export default function App() {
                             );
                             setDrinkFat(String(Number(((m.per100g.fat * vol) / 100).toFixed(1))));
                           }}
-                          className="px-2.5 py-1 rounded-lg bg-zinc-800 text-zinc-200 text-[11px] border border-zinc-700"
+                          className="px-2.5 py-1 rounded-xl bg-zinc-800 text-zinc-200 text-[11px] border border-zinc-700"
                         >
                           {m.name}
                         </button>
@@ -553,7 +568,7 @@ export default function App() {
                       placeholder="İçecek adı"
                       value={drinkName}
                       onChange={(e) => setDrinkName(e.target.value)}
-                      className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-2 text-white"
+                      className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-2 text-white"
                     />
                     <div className="grid grid-cols-2 gap-2">
                       <div>
@@ -562,7 +577,7 @@ export default function App() {
                           type="number"
                           value={drinkMl}
                           onChange={(e) => setDrinkMl(e.target.value)}
-                          className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-white"
+                          className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-white"
                         />
                       </div>
                       <div>
@@ -571,7 +586,7 @@ export default function App() {
                           type="number"
                           value={drinkKcal}
                           onChange={(e) => setDrinkKcal(e.target.value)}
-                          className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-1.5 text-white"
+                          className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-white"
                         />
                       </div>
                     </div>
@@ -583,7 +598,7 @@ export default function App() {
                           step="0.1"
                           value={drinkProtein}
                           onChange={(e) => setDrinkProtein(e.target.value)}
-                          className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1.5 text-white"
+                          className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-white"
                         />
                       </div>
                       <div>
@@ -593,7 +608,7 @@ export default function App() {
                           step="0.1"
                           value={drinkCarbs}
                           onChange={(e) => setDrinkCarbs(e.target.value)}
-                          className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1.5 text-white"
+                          className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-white"
                         />
                       </div>
                       <div>
@@ -603,7 +618,7 @@ export default function App() {
                           step="0.1"
                           value={drinkFat}
                           onChange={(e) => setDrinkFat(e.target.value)}
-                          className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2 py-1.5 text-white"
+                          className="w-full bg-zinc-950 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-white"
                         />
                       </div>
                     </div>
@@ -611,13 +626,13 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setShowDrinkPanel(false)}
-                        className="flex-1 py-2 bg-zinc-800 text-zinc-300 rounded-lg font-semibold"
+                        className="flex-1 py-2.5 bg-zinc-800 text-zinc-300 rounded-xl font-semibold"
                       >
                         Kapat
                       </button>
                       <button
                         type="submit"
-                        className="flex-[2] py-2 bg-accent text-black font-bold rounded-lg"
+                        className="flex-[2] py-2.5 bg-accent text-black font-bold rounded-xl"
                       >
                         Kaydet
                       </button>
@@ -636,13 +651,16 @@ export default function App() {
               return (
                 <section
                   key={mealName}
-                  className="bg-card border border-border rounded-2xl overflow-hidden"
+                  className="bg-card border border-border rounded-3xl overflow-hidden"
                 >
                   <div className="px-4 py-3 bg-zinc-900/70 border-b border-border flex justify-between items-start gap-2">
-                    <div className="min-w-0">
-                      <h3 className="font-bold text-sm text-white">{mealName}</h3>
-                      <div className="text-xs text-emerald-400 font-semibold">
-                        {mealKcal} kcal • P:{mealP}g K:{mealC}g Y:{mealF}g
+                    <div className="min-w-0 flex items-center gap-2.5">
+                      <span className="text-xl shrink-0">{getMealEmoji(mealName)}</span>
+                      <div className="min-w-0">
+                        <h3 className="font-bold text-sm text-white truncate">{mealName}</h3>
+                        <div className="text-xs text-emerald-400 font-semibold truncate">
+                          {mealKcal} kcal • P:{mealP}g K:{mealC}g Y:{mealF}g
+                        </div>
                       </div>
                     </div>
                     <div className="flex items-center gap-1.5 shrink-0">
@@ -664,7 +682,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => setLoggerMeal(mealName)}
-                        className="px-2.5 py-1.5 bg-accent text-black font-bold rounded-xl text-xs flex items-center gap-1"
+                        className="px-3 py-2 bg-accent text-black font-bold rounded-xl text-xs flex items-center gap-1"
                       >
                         <Plus className="w-3.5 h-3.5" /> Ekle
                       </button>
@@ -675,18 +693,18 @@ export default function App() {
                       <div key={item.id} className="p-3 flex justify-between items-center gap-2">
                         <div className="min-w-0 flex-1">
                           <div className="font-medium text-sm text-white truncate">{item.name}</div>
-                          <div className="text-xs text-zinc-400">
+                          <div className="text-xs text-zinc-400 truncate">
                             {item.grams}
                             {item.isLiquid ? 'ml' : 'g'} •{' '}
                             <strong className="text-emerald-400">{item.kcal} kcal</strong> (P:
                             {item.protein}g K:{item.carbs}g Y:{item.fat}g)
                           </div>
                         </div>
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
                             onClick={() => setEditingEntry(item)}
-                            className="p-1.5 text-zinc-400 hover:text-accent"
+                            className="p-2 text-zinc-400 hover:text-accent"
                           >
                             <Edit3 className="w-4 h-4" />
                           </button>
@@ -696,7 +714,7 @@ export default function App() {
                               await dbService.deleteFoodLog(item.id);
                               await refreshAll();
                             }}
-                            className="p-1.5 text-zinc-500 hover:text-red-400"
+                            className="p-2 text-zinc-500 hover:text-red-400"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -728,8 +746,8 @@ export default function App() {
 
       {editingEntry && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="bg-card border border-border rounded-2xl p-4 w-full max-w-sm space-y-3">
-            <h3 className="font-bold text-sm text-white">{editingEntry.name} — Düzenle</h3>
+          <div className="bg-card border border-border rounded-3xl p-4 w-full max-w-sm space-y-3">
+            <h3 className="font-bold text-sm text-white truncate">{editingEntry.name} — Düzenle</h3>
             <div className="flex gap-1.5 overflow-x-auto pb-1">
               {getPortionPresetsForFood(editingEntry.name, editingEntry.isLiquid).map((p) => (
                 <button
@@ -746,7 +764,7 @@ export default function App() {
                       fat: Number((editingEntry.fat * ratio).toFixed(1))
                     });
                   }}
-                  className="px-2 py-1 rounded bg-zinc-900 border border-zinc-700 text-[10px] text-accent whitespace-nowrap"
+                  className="px-2.5 py-1 rounded-lg bg-zinc-900 border border-zinc-700 text-[10px] text-accent whitespace-nowrap"
                 >
                   {p.label}
                 </button>
@@ -769,7 +787,7 @@ export default function App() {
                       fat: Number((editingEntry.fat * ratio).toFixed(1))
                     });
                   }}
-                  className="px-2.5 py-1 rounded bg-zinc-950 border border-emerald-700/60 text-[11px] text-emerald-300 font-bold"
+                  className="px-3 py-1.5 rounded-xl bg-zinc-950 border border-emerald-700/60 text-[11px] text-emerald-300 font-bold"
                 >
                   {m}x
                 </button>
@@ -793,7 +811,7 @@ export default function App() {
                       fat: Number((editingEntry.fat * ratio).toFixed(1))
                     });
                   }}
-                  className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-2 text-white font-bold"
+                  className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-2 text-white font-bold"
                 />
               </div>
               <div>
@@ -804,7 +822,7 @@ export default function App() {
                   onChange={(e) =>
                     setEditingEntry({ ...editingEntry, kcal: Number(e.target.value) || 0 })
                   }
-                  className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-2 text-emerald-400 font-bold"
+                  className="w-full bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-2 text-emerald-400 font-bold"
                 />
               </div>
             </div>
@@ -832,26 +850,58 @@ export default function App() {
         </div>
       )}
 
-      <nav className="fixed bottom-0 inset-x-0 max-w-md mx-auto bg-card/95 backdrop-blur border-t border-border pb-safe pt-2 px-4 z-30">
-        <div className="grid grid-cols-4 gap-1">
-          {[
-            ['diary', 'Günlük', Utensils],
-            ['workout', 'Spor', Dumbbell],
-            ['progress', 'Gelişim', TrendingUp],
-            ['settings', 'Ayarlar', Settings]
-          ].map(([id, label, Icon]: any) => (
+      <nav className="fixed bottom-0 inset-x-0 max-w-md mx-auto bg-card/95 backdrop-blur border-t border-border pb-safe pt-2 px-3 z-30">
+        <div className="grid grid-cols-5 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => setTab('diary')}
+            className={`flex flex-col items-center py-1 rounded-xl ${
+              tab === 'diary' ? 'text-accent' : 'text-zinc-500'
+            }`}
+          >
+            <Utensils className="w-5 h-5" />
+            <span className="text-[11px] font-semibold mt-1">Bugün</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('workout')}
+            className={`flex flex-col items-center py-1 rounded-xl ${
+              tab === 'workout' ? 'text-accent' : 'text-zinc-500'
+            }`}
+          >
+            <Dumbbell className="w-5 h-5" />
+            <span className="text-[11px] font-semibold mt-1">Antrenman</span>
+          </button>
+          <div className="flex justify-center">
             <button
-              key={id}
               type="button"
-              onClick={() => setTab(id)}
-              className={`flex flex-col items-center py-1 rounded-xl ${
-                tab === id ? 'text-accent' : 'text-zinc-500'
-              }`}
+              onClick={openNextMealLogger}
+              aria-label="Öğün Ekle"
+              className="-mt-6 w-14 h-14 rounded-full bg-gradient-to-r from-emerald-400 to-teal-300 text-black flex items-center justify-center shadow-lg shadow-emerald-500/25 active:scale-95"
             >
-              <Icon className="w-5 h-5" />
-              <span className="text-[11px] font-semibold mt-1">{label}</span>
+              <Plus className="w-7 h-7 stroke-[2.6]" />
             </button>
-          ))}
+          </div>
+          <button
+            type="button"
+            onClick={() => setTab('progress')}
+            className={`flex flex-col items-center py-1 rounded-xl ${
+              tab === 'progress' ? 'text-accent' : 'text-zinc-500'
+            }`}
+          >
+            <TrendingUp className="w-5 h-5" />
+            <span className="text-[11px] font-semibold mt-1">İlerleme</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setTab('settings')}
+            className={`flex flex-col items-center py-1 rounded-xl ${
+              tab === 'settings' ? 'text-accent' : 'text-zinc-500'
+            }`}
+          >
+            <Settings className="w-5 h-5" />
+            <span className="text-[11px] font-semibold mt-1">Profil</span>
+          </button>
         </div>
       </nav>
 
