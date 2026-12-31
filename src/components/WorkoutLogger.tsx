@@ -1,6 +1,22 @@
-import React, { useState, useRef } from 'react';
-import { Dumbbell, Mic, Square, Sparkles, Check, Trash2, Loader2, Plus } from 'lucide-react';
-import { WorkoutEntry, WorkoutExercise, ClarificationQuestion } from '../types';
+import React, { useState, useRef, useEffect } from 'react';
+import {
+  Dumbbell,
+  Mic,
+  Square,
+  Sparkles,
+  Check,
+  Trash2,
+  Loader2,
+  Plus,
+  Bookmark,
+  PenLine
+} from 'lucide-react';
+import {
+  WorkoutEntry,
+  WorkoutExercise,
+  ClarificationQuestion,
+  SavedWorkoutTemplate
+} from '../types';
 import { dbService } from '../services/db';
 import { callAiApi, blobToBase64 } from '../services/apiClient';
 
@@ -17,6 +33,9 @@ export const WorkoutLogger: React.FC<Props> = ({ date, userWeightKg, workouts, o
   const [error, setError] = useState('');
   const [understoodText, setUnderstoodText] = useState('');
   const [recording, setRecording] = useState(false);
+  const [statusMsg, setStatusMsg] = useState('');
+
+  const [templates, setTemplates] = useState<SavedWorkoutTemplate[]>([]);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
@@ -24,7 +43,30 @@ export const WorkoutLogger: React.FC<Props> = ({ date, userWeightKg, workouts, o
 
   const [questions, setQuestions] = useState<ClarificationQuestion[]>([]);
   const [answers, setAnswers] = useState<Record<string, string>>({});
-  const [pendingWorkout, setPendingWorkout] = useState<Omit<WorkoutEntry, 'id' | 'date' | 'timestamp'> | null>(null);
+  const [pendingWorkout, setPendingWorkout] = useState<
+    Omit<WorkoutEntry, 'id' | 'date' | 'timestamp'> | null
+  >(null);
+
+  useEffect(() => {
+    void loadTemplates();
+  }, []);
+
+  async function loadTemplates() {
+    const list = await dbService.getWorkoutTemplates();
+    setTemplates(list);
+  }
+
+  function openManualWorkout() {
+    setError('');
+    setQuestions([]);
+    setPendingWorkout({
+      name: text.trim() || 'Manuel Antrenman',
+      durationMinutes: 45,
+      intensity: 'Orta-Yüksek',
+      estimatedCalories: 320,
+      exercises: [{ name: 'Bench Press', sets: 4, reps: 10, weightKg: 60 }]
+    });
+  }
 
   async function analyzeWorkout(overrideAnswers?: Record<string, string>) {
     setLoading(true);
@@ -35,7 +77,8 @@ export const WorkoutLogger: React.FC<Props> = ({ date, userWeightKg, workouts, o
         text: text || undefined,
         mediaBase64: lastAudioRef.current?.base64,
         mimeType: lastAudioRef.current?.mimeType,
-        clarificationAnswers: overrideAnswers || (Object.keys(answers).length > 0 ? answers : undefined),
+        clarificationAnswers:
+          overrideAnswers || (Object.keys(answers).length > 0 ? answers : undefined),
         userWeightKg
       });
 
@@ -107,7 +150,40 @@ export const WorkoutLogger: React.FC<Props> = ({ date, userWeightKg, workouts, o
     if (!pendingWorkout) return;
     setPendingWorkout({
       ...pendingWorkout,
-      exercises: [...pendingWorkout.exercises, { name: 'Yeni Hareket', sets: 3, reps: 10, weightKg: 20 }]
+      exercises: [
+        ...pendingWorkout.exercises,
+        { name: 'Yeni Hareket', sets: 3, reps: 10, weightKg: 20 }
+      ]
+    });
+  }
+
+  async function saveCurrentAsTemplate() {
+    if (!pendingWorkout) return;
+    const tpl: SavedWorkoutTemplate = {
+      id: pendingWorkout.templateId || crypto.randomUUID(),
+      name: pendingWorkout.name.trim() || 'Kayıtlı Antrenman',
+      durationMinutes: pendingWorkout.durationMinutes,
+      intensity: pendingWorkout.intensity,
+      estimatedCalories: pendingWorkout.estimatedCalories,
+      exercises: pendingWorkout.exercises,
+      updatedAt: Date.now()
+    };
+    await dbService.saveWorkoutTemplate(tpl);
+    await loadTemplates();
+    setStatusMsg(`"${tpl.name}" şablon olarak kaydedildi.`);
+    setTimeout(() => setStatusMsg(''), 3000);
+  }
+
+  function applyTemplate(tpl: SavedWorkoutTemplate) {
+    setError('');
+    setQuestions([]);
+    setPendingWorkout({
+      name: tpl.name,
+      durationMinutes: tpl.durationMinutes,
+      intensity: tpl.intensity,
+      estimatedCalories: tpl.estimatedCalories,
+      exercises: tpl.exercises.map((ex) => ({ ...ex })),
+      templateId: tpl.id
     });
   }
 
@@ -128,6 +204,54 @@ export const WorkoutLogger: React.FC<Props> = ({ date, userWeightKg, workouts, o
 
   return (
     <div className="space-y-4">
+      {statusMsg && (
+        <div className="p-3 bg-emerald-950 border border-emerald-700 text-emerald-300 rounded-xl text-xs font-semibold">
+          {statusMsg}
+        </div>
+      )}
+
+      {/* Kayıtlı Antrenman Şablonları */}
+      {templates.length > 0 && (
+        <div className="bg-card border border-border rounded-2xl p-3.5 space-y-2">
+          <div className="flex items-center justify-between">
+            <h4 className="text-xs font-bold text-accent uppercase flex items-center gap-1.5">
+              <Bookmark className="w-3.5 h-3.5" /> Kayıtlı Antrenman Şablonları
+            </h4>
+            <span className="text-[11px] text-zinc-400">Tek tıkla seç</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {templates.map((tpl) => (
+              <div
+                key={tpl.id}
+                className="flex items-center gap-1.5 bg-zinc-900 border border-zinc-700 rounded-xl px-2.5 py-1.5 text-xs"
+              >
+                <button
+                  type="button"
+                  onClick={() => applyTemplate(tpl)}
+                  className="text-white font-semibold hover:text-accent text-left"
+                >
+                  {tpl.name}{' '}
+                  <span className="text-zinc-400 font-normal">
+                    ({tpl.durationMinutes} dk • {tpl.estimatedCalories} kcal)
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await dbService.deleteWorkoutTemplate(tpl.id);
+                    await loadTemplates();
+                  }}
+                  className="text-zinc-500 hover:text-red-400 p-0.5"
+                  title="Şablonu sil"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {/* Giriş Kutusu */}
       <div className="bg-card border border-border rounded-2xl p-4 space-y-3">
         <div className="flex items-center justify-between">
@@ -135,6 +259,7 @@ export const WorkoutLogger: React.FC<Props> = ({ date, userWeightKg, workouts, o
             <Dumbbell className="w-5 h-5 text-accent" /> Antrenman Ekle
           </h3>
           <button
+            type="button"
             onClick={recording ? stopMic : startMic}
             className={`p-2.5 rounded-full ${
               recording ? 'bg-red-500 text-white animate-pulse' : 'bg-zinc-800 text-accent'
@@ -146,25 +271,39 @@ export const WorkoutLogger: React.FC<Props> = ({ date, userWeightKg, workouts, o
 
         <textarea
           rows={2}
-          placeholder="Örn: 45 dk göğüs antrenmanı, bench press 4 set 10 tekrar 70 kg, incline dumbbell..."
+          placeholder="Örn: 45 dk göğüs antrenmanı, bench press 4 set 10 tekrar 70 kg..."
           value={text}
           onChange={(e) => setText(e.target.value)}
           className="w-full bg-zinc-900 border border-zinc-800 rounded-xl p-3 text-sm text-white outline-none focus:border-accent"
         />
 
-        <button
-          disabled={loading || !text.trim()}
-          onClick={() => {
-            lastAudioRef.current = null;
-            setQuestions([]);
-            setAnswers({});
-            analyzeWorkout({});
-          }}
-          className="w-full py-3 bg-accent disabled:opacity-50 text-black font-bold rounded-xl text-sm flex items-center justify-center gap-2"
-        >
-          {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4" />}
-          AI ile Hesapla
-        </button>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={openManualWorkout}
+            className="py-3 bg-zinc-800 hover:bg-zinc-700 text-white font-bold rounded-xl text-sm flex items-center justify-center gap-2"
+          >
+            <PenLine className="w-4 h-4 text-accent" /> Manuel Ekle
+          </button>
+          <button
+            type="button"
+            disabled={loading || !text.trim()}
+            onClick={() => {
+              lastAudioRef.current = null;
+              setQuestions([]);
+              setAnswers({});
+              void analyzeWorkout({});
+            }}
+            className="py-3 bg-accent disabled:opacity-50 text-black font-bold rounded-xl text-sm flex items-center justify-center gap-2"
+          >
+            {loading ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Sparkles className="w-4 h-4" />
+            )}
+            AI ile Hesapla
+          </button>
+        </div>
 
         {error && <p className="text-xs text-red-400">{error}</p>}
         {understoodText && (
@@ -185,6 +324,7 @@ export const WorkoutLogger: React.FC<Props> = ({ date, userWeightKg, workouts, o
                 {q.options.map((opt) => (
                   <button
                     key={opt}
+                    type="button"
                     onClick={() => setAnswers((p) => ({ ...p, [q.id]: opt }))}
                     className={`px-3 py-1.5 rounded-lg text-xs border ${
                       answers[q.id] === opt
@@ -199,7 +339,8 @@ export const WorkoutLogger: React.FC<Props> = ({ date, userWeightKg, workouts, o
             </div>
           ))}
           <button
-            onClick={() => analyzeWorkout(answers)}
+            type="button"
+            onClick={() => void analyzeWorkout(answers)}
             className="w-full py-2.5 bg-accent text-black font-bold rounded-xl text-sm"
           >
             Hesapla
@@ -210,14 +351,14 @@ export const WorkoutLogger: React.FC<Props> = ({ date, userWeightKg, workouts, o
       {/* Antrenman Onay Kartı */}
       {pendingWorkout && (
         <div className="bg-card border border-accent/50 rounded-2xl p-4 space-y-3">
-          <div className="flex justify-between items-center">
+          <div className="flex justify-between items-center gap-2">
             <input
               type="text"
               value={pendingWorkout.name}
               onChange={(e) => setPendingWorkout({ ...pendingWorkout, name: e.target.value })}
-              className="font-bold text-white bg-transparent border-b border-zinc-700 outline-none"
+              className="font-bold text-white bg-transparent border-b border-zinc-700 outline-none flex-1"
             />
-            <span className="text-[11px] bg-amber-950 text-amber-300 border border-amber-800 px-2 py-0.5 rounded-full">
+            <span className="text-[11px] bg-amber-950 text-amber-300 border border-amber-800 px-2 py-0.5 rounded-full shrink-0">
               Tahmini: {pendingWorkout.estimatedCalories} kcal
             </span>
           </div>
@@ -229,7 +370,10 @@ export const WorkoutLogger: React.FC<Props> = ({ date, userWeightKg, workouts, o
                 type="number"
                 value={pendingWorkout.durationMinutes}
                 onChange={(e) =>
-                  setPendingWorkout({ ...pendingWorkout, durationMinutes: Number(e.target.value) })
+                  setPendingWorkout({
+                    ...pendingWorkout,
+                    durationMinutes: Number(e.target.value)
+                  })
                 }
                 className="w-full bg-zinc-900 border border-zinc-700 rounded p-1.5 text-white font-bold"
               />
@@ -249,23 +393,34 @@ export const WorkoutLogger: React.FC<Props> = ({ date, userWeightKg, workouts, o
                 type="number"
                 value={pendingWorkout.estimatedCalories}
                 onChange={(e) =>
-                  setPendingWorkout({ ...pendingWorkout, estimatedCalories: Number(e.target.value) })
+                  setPendingWorkout({
+                    ...pendingWorkout,
+                    estimatedCalories: Number(e.target.value)
+                  })
                 }
                 className="w-full bg-zinc-900 border border-zinc-700 rounded p-1.5 text-amber-400 font-bold"
               />
             </div>
           </div>
 
-          {/* Set / Tekrar / Ağırlık Tablosu */}
           <div className="space-y-2">
             <div className="flex justify-between items-center">
-              <span className="text-xs font-semibold text-zinc-400">Hareketler (Set / Tekrar / Kg)</span>
-              <button onClick={addEmptyExercise} className="text-xs text-accent flex items-center gap-1">
+              <span className="text-xs font-semibold text-zinc-400">
+                Hareketler (Set / Tekrar / Kg)
+              </span>
+              <button
+                type="button"
+                onClick={addEmptyExercise}
+                className="text-xs text-accent flex items-center gap-1"
+              >
                 <Plus className="w-3.5 h-3.5" /> Hareket Ekle
               </button>
             </div>
             {pendingWorkout.exercises.map((ex, idx) => (
-              <div key={idx} className="grid grid-cols-12 gap-1.5 items-center bg-zinc-900 p-2 rounded-lg">
+              <div
+                key={idx}
+                className="grid grid-cols-12 gap-1.5 items-center bg-zinc-900 p-2 rounded-lg"
+              >
                 <input
                   type="text"
                   value={ex.name}
@@ -297,12 +452,22 @@ export const WorkoutLogger: React.FC<Props> = ({ date, userWeightKg, workouts, o
             ))}
           </div>
 
-          <button
-            onClick={saveWorkout}
-            className="w-full py-3 bg-accent text-black font-bold rounded-xl text-sm flex items-center justify-center gap-2"
-          >
-            <Check className="w-4 h-4" /> Antrenmanı Kaydet
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={() => void saveCurrentAsTemplate()}
+              className="py-3 bg-zinc-800 hover:bg-zinc-700 text-zinc-100 font-semibold rounded-xl text-sm flex items-center justify-center gap-1.5"
+            >
+              <Bookmark className="w-4 h-4 text-accent" /> Şablon Olarak Kaydet
+            </button>
+            <button
+              type="button"
+              onClick={() => void saveWorkout()}
+              className="py-3 bg-accent text-black font-bold rounded-xl text-sm flex items-center justify-center gap-2"
+            >
+              <Check className="w-4 h-4" /> Antrenmanı Kaydet
+            </button>
+          </div>
         </div>
       )}
 
@@ -327,6 +492,7 @@ export const WorkoutLogger: React.FC<Props> = ({ date, userWeightKg, workouts, o
                   </div>
                 </div>
                 <button
+                  type="button"
                   onClick={async () => {
                     await dbService.deleteWorkout(w.id);
                     onChanged();
@@ -342,7 +508,8 @@ export const WorkoutLogger: React.FC<Props> = ({ date, userWeightKg, workouts, o
                     <div key={i} className="flex justify-between text-xs text-zinc-300">
                       <span>{ex.name}</span>
                       <span className="text-zinc-400">
-                        {ex.sets}x{ex.reps} @ <strong className="text-white">{ex.weightKg} kg</strong>
+                        {ex.sets}x{ex.reps} @{' '}
+                        <strong className="text-white">{ex.weightKg} kg</strong>
                       </span>
                     </div>
                   ))}

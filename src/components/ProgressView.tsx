@@ -1,7 +1,8 @@
 import React, { useState, useEffect } from 'react';
-import { Scale, Plus, Trash2 } from 'lucide-react';
-import { BodyMeasurement } from '../types';
+import { Scale, Plus, Trash2, Sparkles, Loader2 } from 'lucide-react';
+import { BodyMeasurement, ProgressAiReview } from '../types';
 import { dbService } from '../services/db';
+import { generateProgressAiReview } from '../services/apiClient';
 
 interface Props {
   date: string;
@@ -23,6 +24,9 @@ const METRIC_LABELS: Record<MetricKey, { label: string; unit: string; color: str
 export const ProgressView: React.FC<Props> = ({ date, onProfileWeightUpdated }) => {
   const [list, setList] = useState<BodyMeasurement[]>([]);
   const [selectedMetric, setSelectedMetric] = useState<MetricKey>('weightKg');
+  const [aiReview, setAiReview] = useState<ProgressAiReview | null>(null);
+  const [aiLoadingPeriod, setAiLoadingPeriod] = useState<'daily' | 'weekly' | null>(null);
+
   const [form, setForm] = useState<Record<MetricKey, string>>({
     weightKg: '',
     bodyFatPct: '',
@@ -34,12 +38,45 @@ export const ProgressView: React.FC<Props> = ({ date, onProfileWeightUpdated }) 
   });
 
   useEffect(() => {
-    load();
+    void load();
   }, []);
 
   async function load() {
     const data = await dbService.getMeasurements();
     setList(data);
+  }
+
+  async function handleAiReview(period: 'daily' | 'weekly') {
+    setAiLoadingPeriod(period);
+    try {
+      const [profile, allFoods, todayWorkouts, measurements] = await Promise.all([
+        dbService.getProfile(),
+        dbService.getAllFoodLogs(),
+        dbService.getWorkoutsByDate(date),
+        dbService.getMeasurements()
+      ]);
+
+      const cutoff = new Date(`${date}T00:00:00`);
+      if (period === 'weekly') {
+        cutoff.setDate(cutoff.getDate() - 6);
+      }
+      const cutoffStr = cutoff.toISOString().slice(0, 10);
+
+      const filteredFoods = allFoods.filter((f) =>
+        period === 'daily' ? f.date === date : f.date >= cutoffStr && f.date <= date
+      );
+
+      const review = await generateProgressAiReview({
+        period,
+        profile,
+        foodLogs: filteredFoods,
+        workouts: todayWorkouts,
+        measurements
+      });
+      setAiReview(review);
+    } finally {
+      setAiLoadingPeriod(null);
+    }
   }
 
   async function handleAdd(e: React.FormEvent) {
@@ -69,7 +106,6 @@ export const ProgressView: React.FC<Props> = ({ date, onProfileWeightUpdated }) 
     onProfileWeightUpdated();
   }
 
-  // Seçili metrik için grafik verisi
   const chartPoints = list
     .filter((m) => typeof m[selectedMetric] === 'number')
     .map((m) => ({ date: m.date, value: m[selectedMetric] as number }));
@@ -136,6 +172,63 @@ export const ProgressView: React.FC<Props> = ({ date, onProfileWeightUpdated }) 
 
   return (
     <div className="space-y-4">
+      {/* AI Gelişim Yorumu */}
+      <div className="bg-card border border-border rounded-2xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-bold text-white flex items-center gap-2 text-sm">
+            <Sparkles className="w-4 h-4 text-accent" /> AI Gelişim Yorumu
+          </h3>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={aiLoadingPeriod !== null}
+              onClick={() => void handleAiReview('daily')}
+              className="px-3 py-1.5 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-xs font-semibold text-white flex items-center gap-1.5"
+            >
+              {aiLoadingPeriod === 'daily' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Günlük Yorumla
+            </button>
+            <button
+              type="button"
+              disabled={aiLoadingPeriod !== null}
+              onClick={() => void handleAiReview('weekly')}
+              className="px-3 py-1.5 rounded-xl bg-accent hover:opacity-90 text-xs font-bold text-black flex items-center gap-1.5"
+            >
+              {aiLoadingPeriod === 'weekly' && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+              Haftalık Yorumla
+            </button>
+          </div>
+        </div>
+
+        {aiReview ? (
+          <div className="bg-zinc-900/80 border border-zinc-800 rounded-xl p-3 space-y-2 text-xs">
+            <div className="flex items-center justify-between text-[11px] text-accent font-semibold">
+              <span>{aiReview.period === 'daily' ? 'Günlük Analiz' : 'Haftalık Analiz'}</span>
+              <span>{new Date(aiReview.generatedAt).toLocaleTimeString('tr-TR', { hour: '2-digit', minute: '2-digit' })}</span>
+            </div>
+            <p className="text-zinc-200 leading-relaxed">{aiReview.summary}</p>
+            {aiReview.highlights.length > 0 && (
+              <ul className="space-y-1 text-zinc-300 list-disc list-inside">
+                {aiReview.highlights.map((h, i) => (
+                  <li key={i}>{h}</li>
+                ))}
+              </ul>
+            )}
+            {aiReview.adjustments.length > 0 && (
+              <div className="pt-1 border-t border-zinc-800 space-y-1 text-emerald-300">
+                {aiReview.adjustments.map((a, i) => (
+                  <p key={i}>• {a}</p>
+                ))}
+              </div>
+            )}
+          </div>
+        ) : (
+          <p className="text-xs text-zinc-400">
+            Günlük veya haftalık butonuna basarak kalori, protein, antrenman ve ölçüm trendini AI ile yorumlat.
+          </p>
+        )}
+      </div>
+
       {/* Grafik Bölümü */}
       <div className="bg-card border border-border rounded-2xl p-4 space-y-3">
         <div className="flex items-center justify-between">
@@ -151,6 +244,7 @@ export const ProgressView: React.FC<Props> = ({ date, onProfileWeightUpdated }) 
           {(Object.keys(METRIC_LABELS) as MetricKey[]).map((k) => (
             <button
               key={k}
+              type="button"
               onClick={() => setSelectedMetric(k)}
               className={`px-3 py-1.5 rounded-lg text-xs whitespace-nowrap font-medium ${
                 selectedMetric === k ? 'bg-accent text-black font-bold' : 'bg-zinc-900 text-zinc-400'
@@ -196,12 +290,23 @@ export const ProgressView: React.FC<Props> = ({ date, onProfileWeightUpdated }) 
       <div className="space-y-2">
         <h4 className="text-xs font-semibold text-zinc-400 uppercase">Ölçüm Geçmişi</h4>
         {[...list].reverse().map((m) => (
-          <div key={m.id} className="bg-card border border-border rounded-xl p-3 flex justify-between items-center">
+          <div
+            key={m.id}
+            className="bg-card border border-border rounded-xl p-3 flex justify-between items-center"
+          >
             <div className="text-xs space-y-1">
               <div className="font-bold text-white">{m.date}</div>
               <div className="text-zinc-400 flex flex-wrap gap-x-3 gap-y-1">
-                {m.weightKg && <span>Kilo: <strong className="text-emerald-400">{m.weightKg}kg</strong></span>}
-                {m.bodyFatPct && <span>Yağ: <strong className="text-amber-400">%{m.bodyFatPct}</strong></span>}
+                {m.weightKg && (
+                  <span>
+                    Kilo: <strong className="text-emerald-400">{m.weightKg}kg</strong>
+                  </span>
+                )}
+                {m.bodyFatPct && (
+                  <span>
+                    Yağ: <strong className="text-amber-400">%{m.bodyFatPct}</strong>
+                  </span>
+                )}
                 {m.waistCm && <span>Bel: {m.waistCm}cm</span>}
                 {m.chestCm && <span>Göğüs: {m.chestCm}cm</span>}
                 {m.armCm && <span>Kol: {m.armCm}cm</span>}
@@ -210,9 +315,10 @@ export const ProgressView: React.FC<Props> = ({ date, onProfileWeightUpdated }) 
               </div>
             </div>
             <button
+              type="button"
               onClick={async () => {
                 await dbService.deleteMeasurement(m.id);
-                load();
+                void load();
               }}
               className="text-zinc-500 hover:text-red-400 p-1"
             >

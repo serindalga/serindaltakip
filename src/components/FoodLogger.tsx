@@ -18,18 +18,25 @@ import {
 } from 'lucide-react';
 import {
   MealType,
+  DEFAULT_MEAL_OPTIONS,
   CustomProduct,
   FoodLogEntry,
   DataSourceType,
   ClarificationQuestion,
-  SavedMeal
+  SavedMeal,
+  CookingState,
+  MilkType
 } from '../types';
 import { dbService } from '../services/db';
 import {
   callAiApi,
+  cancelPhotoAnalysis,
+  startPhotoAnalysisSignal,
   searchFoodDatabase,
   compressImageToBase64,
-  blobToBase64
+  blobToBase64,
+  MILK_PRESETS,
+  computeMilkMacros
 } from '../services/apiClient';
 
 interface Props {
@@ -43,6 +50,7 @@ interface PendingFoodItem {
   name: string;
   brand?: string;
   grams: number;
+  cookingState?: CookingState;
   kcal: number;
   protein: number;
   carbs: number;
@@ -53,8 +61,21 @@ interface PendingFoodItem {
   basePer100g?: { kcal: number; protein: number; carbs: number; fat: number };
 }
 
+const EXTENDED_MEAL_OPTIONS: string[] = [
+  ...DEFAULT_MEAL_OPTIONS,
+  'Öğün 1',
+  'Öğün 2',
+  'Öğün 3',
+  'Öğün 4',
+  'Öğün 5',
+  'Öğün 6',
+  'Öğün 7',
+  'Öğün 8'
+];
+
 export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSaved }) => {
   const [meal, setMeal] = useState<MealType>(initialMeal);
+  const [customMealInput, setCustomMealInput] = useState('');
   const [mode, setMode] = useState<'search' | 'ai_text' | 'photo' | 'mic' | 'label' | 'quick'>('search');
 
   // Arama & Veritabanı
@@ -68,9 +89,25 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
 
   // AI & Medya Durumları
   const [aiText, setAiText] = useState('');
+  const [aiCookingState, setAiCookingState] = useState<CookingState>('cooked');
+  const [milkType, setMilkType] = useState<MilkType>('lactose_free');
+  const [milkVolumeMl, setMilkVolumeMl] = useState<number>(200);
+  const [customMilkPer100ml, setCustomMilkPer100ml] = useState({
+    kcal: 46,
+    protein: 3.2,
+    carbs: 4.8,
+    fat: 1.5
+  });
+  const [includeMilkInDraft, setIncludeMilkInDraft] = useState(false);
+
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [understoodText, setUnderstoodText] = useState('');
+
+  // Fotoğraf input referansı (2. çekimde aynı/yeni dosya için sıfırlama)
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+  const labelInputRef = useRef<HTMLInputElement | null>(null);
+  const analysisSeqRef = useRef(0);
 
   // Mikrofon (iOS Safari MediaRecorder uyumlu)
   const [recording, setRecording] = useState(false);
@@ -78,9 +115,12 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
   const audioChunksRef = useRef<Blob[]>([]);
   const lastMediaRef = useRef<{ base64: string; mimeType: string } | null>(null);
 
-  // Belirsizlik Soruları
+  // Belirsizlik Soruları + Manuel Override
   const [questions, setQuestions] = useState<ClarificationQuestion[]>([]);
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [manualFoodName, setManualFoodName] = useState('');
+  const [manualGrams, setManualGrams] = useState<string>('');
+  const [manualCookingState, setManualCookingState] = useState<CookingState>('cooked');
 
   // Onay ve Elle Düzenleme Listesi (Hiçbir şey onaysız kaydedilmez!)
   const [pendingItems, setPendingItems] = useState<PendingFoodItem[]>([]);
@@ -90,7 +130,71 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
 
   useEffect(() => {
     loadLocalLists();
+    restoreDraftIfExists();
+    return () => {
+      cancelPhotoAnalysis();
+    };
   }, []);
+
+  async function restoreDraftIfExists() {
+    try {
+      const draft = await dbService.getAiDraft();
+      if (draft && draft.parsedItems && draft.parsedItems.length > 0) {
+        setAiText(draft.rawText || '');
+        setAiCookingState(draft.cookingState || 'cooked');
+        if (draft.milkSpec) {
+          setMilkType(draft.milkSpec.type);
+          setMilkVolumeMl(draft.milkSpec.volumeMl || 200);
+          setIncludeMilkInDraft(true);
+        }
+        setPendingItems(
+          draft.parsedItems.map((it) => ({
+            name: it.name,
+            grams: it.grams,
+            cookingState: it.cookingState,
+            kcal: it.kcal,
+            protein: it.protein,
+            carbs: it.carbs,
+            fat: it.fat,
+            source: 'AI Tahmini',
+            isLiquid: it.isLiquid,
+            volumeMl: it.volumeMl
+          }))
+        );
+      }
+    } catch {
+      // Taslak yoksa sessizce geç
+    }
+  }
+
+  async function persistDraft(items: PendingFoodItem[], textValue = aiText) {
+    if (items.length === 0) return;
+    await dbService.saveAiDraft({
+      rawText: textValue,
+      meal,
+      cookingState: aiCookingState,
+      milkSpec: includeMilkInDraft
+        ? {
+            type: milkType,
+            label: MILK_PRESETS[milkType].label,
+            volumeMl: milkVolumeMl,
+            per100ml: milkType === 'custom' ? customMilkPer100ml : MILK_PRESETS[milkType].per100ml
+          }
+        : undefined,
+      parsedItems: items.map((it) => ({
+        name: it.name,
+        grams: it.grams,
+        cookingState: it.cookingState || 'unknown',
+        kcal: it.kcal,
+        protein: it.protein,
+        carbs: it.carbs,
+        fat: it.fat,
+        isLiquid: it.isLiquid,
+        volumeMl: it.volumeMl
+      })),
+      updatedAt: Date.now()
+    });
+  }
 
   async function loadLocalLists() {
     const [prods, meals, allLogs] = await Promise.all([
@@ -101,7 +205,6 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
     setCustomProducts(prods);
     setSavedMeals(meals);
 
-    // Son eklenenler (tekilleştirilmiş)
     const sorted = [...allLogs].sort((a, b) => b.timestamp - a.timestamp);
     const seenRecent = new Set<string>();
     const recents: FoodLogEntry[] = [];
@@ -113,15 +216,11 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
     }
     setRecentFoods(recents);
 
-    // Sık yediklerim
     const countMap = new Map<string, { count: number; sample: FoodLogEntry }>();
     for (const item of sorted) {
       const existing = countMap.get(item.name);
-      if (existing) {
-        existing.count += 1;
-      } else {
-        countMap.set(item.name, { count: 1, sample: item });
-      }
+      if (existing) existing.count += 1;
+      else countMap.set(item.name, { count: 1, sample: item });
     }
     const freq = Array.from(countMap.values())
       .sort((a, b) => b.count - a.count)
@@ -130,7 +229,6 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
     setFrequentFoods(freq);
   }
 
-  // Open Food Facts + USDA Arama
   async function handleDatabaseSearch(e?: React.FormEvent) {
     if (e) e.preventDefault();
     if (!searchQuery.trim() && !barcodeInput.trim()) return;
@@ -152,81 +250,163 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
     }
   }
 
-  // Veritabanı veya Özel Ürünü Onay Ekranına Al
   function selectDatabaseProduct(prod: any) {
-    const grams = prod.servingSizeGrams || 100;
+    const grams = prod.requestedGrams || prod.servingSizeGrams || 100;
     const factor = grams / 100;
-    setPendingItems([
-      {
-        name: prod.name,
-        brand: prod.brand,
-        grams,
-        kcal: Math.round(prod.per100g.kcal * factor),
-        protein: Math.round(prod.per100g.protein * factor * 10) / 10,
-        carbs: Math.round(prod.per100g.carbs * factor * 10) / 10,
-        fat: Math.round(prod.per100g.fat * factor * 10) / 10,
-        source: prod.source || 'Veritabanı',
-        basePer100g: prod.per100g
-      }
-    ]);
+    const cookingState: CookingState = prod.cookingState || 'unknown';
+    const item: PendingFoodItem = {
+      name: prod.name,
+      brand: prod.brand,
+      grams,
+      cookingState,
+      kcal: Math.round(prod.per100g.kcal * factor),
+      protein: Math.round(prod.per100g.protein * factor * 10) / 10,
+      carbs: Math.round(prod.per100g.carbs * factor * 10) / 10,
+      fat: Math.round(prod.per100g.fat * factor * 10) / 10,
+      source: prod.source || 'Veritabanı',
+      isLiquid: Boolean(prod.isLiquid),
+      volumeMl: prod.isLiquid ? prod.defaultVolumeMl || grams : undefined,
+      basePer100g: prod.per100g
+    };
+    setPendingItems([item]);
+    void persistDraft([item]);
   }
 
-  // AI Yemek Analizi Çalıştır
-  async function runAiFoodAnalysis(overrideAnswers?: Record<string, string>) {
+  async function runAiFoodAnalysis(
+    overrideAnswers?: Record<string, string>,
+    overrideMedia?: { base64: string; mimeType: string } | null
+  ) {
+    const seq = ++analysisSeqRef.current;
+    const signal = startPhotoAnalysisSignal();
     setLoading(true);
     setError('');
+
+    const mediaToSend = overrideMedia !== undefined ? overrideMedia : lastMediaRef.current;
+    const contextNote = [
+      aiText.trim(),
+      `Tercih edilen pişirme durumu: ${aiCookingState === 'raw' ? 'Çiğ/Kuru' : 'Pişmiş'}`,
+      includeMilkInDraft
+        ? `Süt/Sıvı: ${MILK_PRESETS[milkType].label} (${milkVolumeMl} ml)`
+        : ''
+    ]
+      .filter(Boolean)
+      .join(' | ');
+
     try {
-      const res = await callAiApi({
-        action: 'analyze_food',
-        text: aiText || undefined,
-        mediaBase64: lastMediaRef.current?.base64,
-        mimeType: lastMediaRef.current?.mimeType,
-        clarificationAnswers: overrideAnswers || (Object.keys(answers).length > 0 ? answers : undefined)
-      });
+      const res = await callAiApi(
+        {
+          action: 'analyze_food',
+          text: contextNote || undefined,
+          mediaBase64: mediaToSend?.base64,
+          mimeType: mediaToSend?.mimeType,
+          clarificationAnswers:
+            overrideAnswers || (Object.keys(answers).length > 0 ? answers : undefined)
+        },
+        { signal }
+      );
+
+      if (seq !== analysisSeqRef.current) return;
 
       setUnderstoodText(res.understoodText || '');
 
       if (res.needsClarification && Array.isArray(res.questions) && res.questions.length > 0) {
-        setQuestions(res.questions);
+        setQuestions(
+          res.questions.map((q: any) => ({
+            ...q,
+            options: Array.isArray(q.options)
+              ? Array.from(new Set([...q.options, '100g', '150g', '200g', '300g', '500g']))
+              : ['100g', '150g', '200g', '300g', '500g']
+          }))
+        );
         setPendingItems([]);
       } else {
         setQuestions([]);
-        setPendingItems(
-          (res.items || []).map((it: any) => ({
-            ...it,
-            source: 'AI Tahmini' as DataSourceType
-          }))
-        );
+        const items: PendingFoodItem[] = (res.items || []).map((it: any) => ({
+          ...it,
+          cookingState: it.cookingState || aiCookingState,
+          source: 'AI Tahmini' as DataSourceType
+        }));
+
+        if (includeMilkInDraft && milkVolumeMl > 0) {
+          const mMacros = computeMilkMacros(
+            milkType,
+            milkVolumeMl,
+            milkType === 'custom' ? customMilkPer100ml : undefined
+          );
+          items.push({
+            name: MILK_PRESETS[milkType].label,
+            grams: milkVolumeMl,
+            cookingState: 'unknown',
+            kcal: mMacros.kcal,
+            protein: mMacros.protein,
+            carbs: mMacros.carbs,
+            fat: mMacros.fat,
+            source: 'AI Tahmini',
+            isLiquid: milkType !== 'water',
+            volumeMl: milkVolumeMl
+          });
+        }
+
+        setPendingItems(items);
+        await persistDraft(items);
       }
     } catch (err: any) {
-      setError(err.message);
+      if (seq !== analysisSeqRef.current) return;
+      setError(err.message || 'Analiz sırasında hata oluştu.');
     } finally {
-      setLoading(false);
+      if (seq === analysisSeqRef.current) {
+        setLoading(false);
+      }
     }
   }
 
-  // Yemek Fotoğrafı Seçildiğinde
+  async function applyManualClarificationAndAnalyze() {
+    const mergedAnswers: Record<string, string> = { ...answers };
+    if (manualFoodName.trim()) {
+      mergedAnswers.manual_food_name = manualFoodName.trim();
+    }
+    if (manualGrams.trim()) {
+      mergedAnswers.manual_grams = `${manualGrams.trim()}g (${manualCookingState === 'raw' ? 'Çiğ' : 'Pişmiş'})`;
+    }
+    mergedAnswers.cooking_state = manualCookingState === 'raw' ? 'Çiğ' : 'Pişmiş';
+    setAnswers(mergedAnswers);
+    await runAiFoodAnalysis(mergedAnswers);
+  }
+
+  // 2. fotoğrafta takılma olmadan temiz analiz başlatma
   async function handleFoodPhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+
+    // Aynı veya farklı dosyayı tekrar seçebilmek için input'u hemen sıfırla
+    e.target.value = '';
+
+    cancelPhotoAnalysis();
+    const seq = ++analysisSeqRef.current;
     setLoading(true);
     setError('');
+    setQuestions([]);
+    setAnswers({});
+    setPendingItems([]);
+    setUnderstoodText('');
+
     try {
       const compressed = await compressImageToBase64(file);
+      if (seq !== analysisSeqRef.current) return;
       lastMediaRef.current = compressed;
-      setQuestions([]);
-      setAnswers({});
-      await runAiFoodAnalysis({});
+      await runAiFoodAnalysis({}, compressed);
     } catch (err: any) {
-      setError(err.message);
+      if (seq !== analysisSeqRef.current) return;
+      setError(err.message || 'Fotoğraf okunamadı.');
       setLoading(false);
     }
   }
 
-  // Besin Etiketi Fotoğrafı Okuma (HIQ, Proteinocean, BigJoy vb.)
   async function handleLabelPhotoUpload(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     if (!file) return;
+    e.target.value = '';
+
     setLoading(true);
     setError('');
     try {
@@ -250,7 +430,6 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
     }
   }
 
-  // Okunan Etiketi "Ürünlerim"e Kaydet ve Onay Ekranına Aktar
   async function confirmAndSaveLabel() {
     if (!pendingLabel) return;
     const newProd: CustomProduct = {
@@ -264,7 +443,6 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
     setPendingLabel(null);
   }
 
-  // iPhone Safari & PWA Uyumlu Mikrofon Kaydı
   async function startRecording() {
     setError('');
     setUnderstoodText('');
@@ -272,7 +450,6 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
     setAnswers({});
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      // iOS Safari MP4/AAC destekler, Chrome WebM destekler
       const mimeType = MediaRecorder.isTypeSupported('audio/mp4')
         ? 'audio/mp4'
         : MediaRecorder.isTypeSupported('audio/webm')
@@ -293,8 +470,9 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
         setLoading(true);
         try {
           const base64 = await blobToBase64(blob);
-          lastMediaRef.current = { base64, mimeType: actualMime };
-          await runAiFoodAnalysis({});
+          const media = { base64, mimeType: actualMime };
+          lastMediaRef.current = media;
+          await runAiFoodAnalysis({}, media);
         } catch (err: any) {
           setError(err.message);
           setLoading(false);
@@ -304,8 +482,8 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
       mediaRecorderRef.current = recorder;
       recorder.start();
       setRecording(true);
-    } catch (err: any) {
-      setError('Mikrofon izni alınamadı. iPhone Ayarlar > Safari > Mikrofon iznini kontrol et.');
+    } catch {
+      setError('Mikrofon izni alınamadı. Tarayıcı/iPhone mikrofon iznini kontrol et.');
     }
   }
 
@@ -316,13 +494,12 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
     }
   }
 
-  // Onay Ekranında Gram Değişince Makroları Orantılı Güncelle
   function updatePendingItem(index: number, field: keyof PendingFoodItem, value: any) {
-    setPendingItems((prev) =>
-      prev.map((item, idx) => {
+    setPendingItems((prev) => {
+      const next = prev.map((item, idx) => {
         if (idx !== index) return item;
         if (field === 'grams') {
-          const newGrams = Number(value) || 0;
+          const newGrams = Math.max(0, Number(value) || 0);
           if (item.basePer100g) {
             const f = newGrams / 100;
             return {
@@ -348,20 +525,23 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
           }
         }
         return { ...item, [field]: value };
-      })
-    );
+      });
+      void persistDraft(next);
+      return next;
+    });
   }
 
-  // Nihai Onay ve IndexedDB'ye Kayıt
   async function handleConfirmSave() {
+    const activeMeal = customMealInput.trim() || meal;
     for (const item of pendingItems) {
       await dbService.addFoodLog({
         id: crypto.randomUUID(),
         date,
-        meal,
+        meal: activeMeal,
         name: item.name,
         brand: item.brand,
         grams: Number(item.grams),
+        cookingState: item.cookingState,
         kcal: Number(item.kcal),
         protein: Number(item.protein),
         carbs: Number(item.carbs),
@@ -372,72 +552,96 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
         timestamp: Date.now()
       });
     }
+    await dbService.clearAiDraft();
     onSaved();
     onClose();
+  }
+
+  function handleTabChange(nextMode: typeof mode) {
+    setMode(nextMode);
+    setError('');
+    setQuestions([]);
+    // Taslak kaybolmasın: pendingItems'i sıfırlamıyoruz, kullanıcı isterse Vazgeç ile temizler
+    if (nextMode === 'ai_text') {
+      lastMediaRef.current = null;
+    }
   }
 
   return (
     <div className="fixed inset-0 z-50 bg-bg flex flex-col pt-safe pb-safe overflow-y-auto">
       {/* Üst Bar */}
-      <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-card sticky top-0 z-10">
-        <div>
+      <div className="flex items-center justify-between px-4 py-3 border-b border-border bg-card sticky top-0 z-10 gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <h2 className="font-bold text-lg text-white">Besin Ekle</h2>
           <select
             value={meal}
             onChange={(e) => setMeal(e.target.value as MealType)}
-            className="bg-zinc-800 text-accent text-xs font-semibold px-2 py-1 rounded mt-0.5 outline-none"
+            className="bg-zinc-800 text-accent text-xs font-semibold px-2 py-1 rounded outline-none"
           >
-            {(['Kahvaltı', 'Öğle', 'Akşam', 'Ara Öğün'] as MealType[]).map((m) => (
+            {EXTENDED_MEAL_OPTIONS.map((m) => (
               <option key={m} value={m}>
                 {m}
               </option>
             ))}
           </select>
+          <input
+            type="text"
+            value={customMealInput}
+            onChange={(e) => setCustomMealInput(e.target.value)}
+            placeholder="Özel öğün adı (opsiyonel)"
+            className="bg-zinc-900 border border-zinc-700 text-xs text-zinc-200 px-2 py-1 rounded outline-none focus:border-accent w-36"
+          />
         </div>
-        <button onClick={onClose} className="p-2 bg-zinc-800 rounded-full text-zinc-300">
+        <button
+          onClick={() => {
+            cancelPhotoAnalysis();
+            onClose();
+          }}
+          className="p-2 bg-zinc-800 rounded-full text-zinc-300 shrink-0"
+        >
           <X className="w-5 h-5" />
         </button>
       </div>
 
-      {/* 4 Ana Yol + Etiket + Hızlı Seçim Sekmeleri */}
+      {/* Sekmeler */}
       <div className="grid grid-cols-6 gap-1 p-2 bg-card border-b border-border text-[11px]">
         <button
-          onClick={() => { setMode('search'); setPendingItems([]); setQuestions([]); }}
+          onClick={() => handleTabChange('search')}
           className={`flex flex-col items-center py-2 rounded-lg ${mode === 'search' ? 'bg-accent text-black font-bold' : 'text-zinc-400'}`}
         >
           <Search className="w-4 h-4 mb-1" />
           Ara
         </button>
         <button
-          onClick={() => { setMode('ai_text'); lastMediaRef.current = null; setPendingItems([]); setQuestions([]); }}
+          onClick={() => handleTabChange('ai_text')}
           className={`flex flex-col items-center py-2 rounded-lg ${mode === 'ai_text' ? 'bg-accent text-black font-bold' : 'text-zinc-400'}`}
         >
           <Sparkles className="w-4 h-4 mb-1" />
           AI Yazı
         </button>
         <button
-          onClick={() => { setMode('photo'); setPendingItems([]); setQuestions([]); }}
+          onClick={() => handleTabChange('photo')}
           className={`flex flex-col items-center py-2 rounded-lg ${mode === 'photo' ? 'bg-accent text-black font-bold' : 'text-zinc-400'}`}
         >
           <Camera className="w-4 h-4 mb-1" />
           Fotoğraf
         </button>
         <button
-          onClick={() => { setMode('mic'); setPendingItems([]); setQuestions([]); }}
+          onClick={() => handleTabChange('mic')}
           className={`flex flex-col items-center py-2 rounded-lg ${mode === 'mic' ? 'bg-accent text-black font-bold' : 'text-zinc-400'}`}
         >
           <Mic className="w-4 h-4 mb-1" />
           Ses
         </button>
         <button
-          onClick={() => { setMode('label'); setPendingItems([]); setQuestions([]); }}
+          onClick={() => handleTabChange('label')}
           className={`flex flex-col items-center py-2 rounded-lg ${mode === 'label' ? 'bg-accent text-black font-bold' : 'text-zinc-400'}`}
         >
           <Tag className="w-4 h-4 mb-1" />
           Etiket
         </button>
         <button
-          onClick={() => { setMode('quick'); setPendingItems([]); setQuestions([]); }}
+          onClick={() => handleTabChange('quick')}
           className={`flex flex-col items-center py-2 rounded-lg ${mode === 'quick' ? 'bg-accent text-black font-bold' : 'text-zinc-400'}`}
         >
           <Bookmark className="w-4 h-4 mb-1" />
@@ -452,7 +656,6 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
           </div>
         )}
 
-        {/* Ne Anladığını Göster Kutusu */}
         {understoodText && (
           <div className="p-3 bg-zinc-900 border border-zinc-700 rounded-xl text-sm">
             <span className="text-xs text-accent font-semibold block mb-1">AI Ne Anladı:</span>
@@ -460,12 +663,13 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
           </div>
         )}
 
-        {/* BELİRSİZLİK SORULARI (Butonlarla Sor) */}
+        {/* BELİRSİZLİK SORULARI + MANUEL YEMEK & GRAM & PİŞMİŞ/ÇİĞ */}
         {questions.length > 0 && (
           <div className="space-y-4 bg-card p-4 rounded-2xl border border-amber-500/40">
             <h3 className="font-semibold text-amber-400 text-sm">
               Kaydetmeden önce netleştirelim:
             </h3>
+
             {questions.map((q) => (
               <div key={q.id} className="space-y-2">
                 <p className="text-sm text-zinc-200">{q.question}</p>
@@ -489,9 +693,35 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                 </div>
               </div>
             ))}
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2 border-t border-zinc-800">
+              <input
+                type="text"
+                value={manualFoodName}
+                onChange={(e) => setManualFoodName(e.target.value)}
+                placeholder="Yemek adını manuel yaz..."
+                className="bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-accent"
+              />
+              <input
+                type="number"
+                value={manualGrams}
+                onChange={(e) => setManualGrams(e.target.value)}
+                placeholder="Özel gram (örn. 350)"
+                className="bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-accent"
+              />
+              <select
+                value={manualCookingState}
+                onChange={(e) => setManualCookingState(e.target.value as CookingState)}
+                className="bg-zinc-900 border border-zinc-700 rounded-xl px-3 py-2 text-xs text-white outline-none focus:border-accent"
+              >
+                <option value="cooked">Pişmiş ağırlık hesapla</option>
+                <option value="raw">Çiğ / Kuru ağırlık hesapla</option>
+              </select>
+            </div>
+
             <button
               disabled={loading}
-              onClick={() => runAiFoodAnalysis(answers)}
+              onClick={applyManualClarificationAndAnalyze}
               className="w-full py-3 bg-accent text-black font-bold rounded-xl flex items-center justify-center gap-2"
             >
               {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : <Check className="w-4 h-4" />}
@@ -500,25 +730,34 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
           </div>
         )}
 
-        {/* ONAY VE ELLE DÜZENLEME EKRANI (Hiçbir şey onaysız kaydedilmez) */}
+        {/* ONAY VE ELLE DÜZENLEME EKRANI */}
         {pendingItems.length > 0 && (
           <div className="space-y-3 bg-card p-4 rounded-2xl border border-accent/50">
             <div className="flex items-center justify-between">
               <h3 className="font-bold text-accent text-sm flex items-center gap-1.5">
-                <Edit3 className="w-4 h-4" /> Onay ve Düzenleme
+                <Edit3 className="w-4 h-4" /> Onay ve Düzenleme (Taslak Korundu)
               </h3>
-              <span className="text-[11px] text-zinc-400">Tüm kutulara dokunup düzeltebilirsin</span>
+              <span className="text-[11px] text-zinc-400">Gram & pişmiş/çiğ düzenlenebilir</span>
             </div>
 
             {pendingItems.map((item, idx) => (
               <div key={idx} className="p-3 bg-zinc-900 rounded-xl border border-zinc-800 space-y-2.5">
-                <div className="flex justify-between items-start gap-2">
+                <div className="flex justify-between items-center gap-2">
                   <input
                     type="text"
                     value={item.name}
                     onChange={(e) => updatePendingItem(idx, 'name', e.target.value)}
                     className="bg-transparent font-semibold text-white text-sm border-b border-zinc-700 focus:border-accent outline-none flex-1"
                   />
+                  <select
+                    value={item.cookingState || 'unknown'}
+                    onChange={(e) => updatePendingItem(idx, 'cookingState', e.target.value as CookingState)}
+                    className="bg-zinc-800 text-[11px] text-zinc-200 px-2 py-1 rounded border border-zinc-700"
+                  >
+                    <option value="cooked">Pişmiş</option>
+                    <option value="raw">Çiğ/Kuru</option>
+                    <option value="unknown">Belirsiz</option>
+                  </select>
                   <span className="text-[10px] px-2 py-0.5 rounded-full bg-zinc-800 text-zinc-300 border border-zinc-700 shrink-0">
                     {item.source}
                   </span>
@@ -579,7 +818,10 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
 
             <div className="flex gap-2 pt-1">
               <button
-                onClick={() => setPendingItems([])}
+                onClick={() => {
+                  setPendingItems([]);
+                  void dbService.clearAiDraft();
+                }}
                 className="flex-1 py-3 bg-zinc-800 text-zinc-300 font-semibold rounded-xl text-sm"
               >
                 Vazgeç
@@ -601,7 +843,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
               <div className="flex gap-2">
                 <input
                   type="text"
-                  placeholder="Ürün veya temel gıda ara (ör. Yulaf, Tavuk Göğsü)..."
+                  placeholder="Örn: 300gr tavuk göğsü, çiğ pirinç, laktozsuz süt..."
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   className="flex-1 bg-card border border-border rounded-xl px-3 py-3 text-sm text-white outline-none focus:border-accent"
@@ -636,7 +878,6 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
               </div>
             </form>
 
-            {/* Ürünlerim (Etiketle Eklenenler) */}
             {customProducts.length > 0 && (
               <div className="space-y-2">
                 <h4 className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
@@ -666,11 +907,10 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
               </div>
             )}
 
-            {/* Open Food Facts ve USDA Sonuçları */}
             {searchResults.length > 0 && (
               <div className="space-y-2">
                 <h4 className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
-                  Veritabanı Sonuçları
+                  Veritabanı Sonuçları ({searchResults.length})
                 </h4>
                 {searchResults.map((item) => (
                   <button
@@ -679,9 +919,22 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                     className="w-full text-left p-3 bg-card hover:bg-cardHover border border-border rounded-xl flex justify-between items-center"
                   >
                     <div className="pr-2">
-                      <div className="font-semibold text-sm text-white">{item.name}</div>
+                      <div className="font-semibold text-sm text-white flex items-center gap-2">
+                        <span>{item.name}</span>
+                        {item.cookingState === 'raw' && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-950 text-amber-300 border border-amber-700">
+                            Çiğ
+                          </span>
+                        )}
+                        {item.cookingState === 'cooked' && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-950 text-emerald-300 border border-emerald-700">
+                            Pişmiş
+                          </span>
+                        )}
+                      </div>
                       <div className="text-xs text-zinc-400">
-                        {item.databaseName} • 100g: {item.per100g.kcal} kcal (P:{item.per100g.protein}g K:{item.per100g.carbs}g Y:{item.per100g.fat}g)
+                        {item.category || item.databaseName} • 100g: {item.per100g.kcal} kcal (P:{item.per100g.protein}g K:{item.per100g.carbs}g Y:{item.per100g.fat}g)
+                        {item.requestedGrams ? ` • Öneri: ${item.requestedGrams}g` : ''}
                       </div>
                     </div>
                     <Plus className="w-5 h-5 text-accent shrink-0" />
@@ -697,17 +950,117 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
           <div className="space-y-3">
             <textarea
               rows={3}
-              placeholder="Örn: 1 tabak pilav, 150g tavuk göğsü ve 1 ölçek HIQ whey protein..."
+              placeholder="Örn: 500g çiğ pirinçten pilav, 300g pişmiş tavuk göğsü ve laktozsuz sütlü kahve..."
               value={aiText}
               onChange={(e) => setAiText(e.target.value)}
               className="w-full bg-card border border-border rounded-xl p-3 text-sm text-white outline-none focus:border-accent"
             />
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 bg-card p-3 rounded-xl border border-border text-xs">
+              <div>
+                <label className="text-zinc-400 block mb-1">Varsayılan Pişirme Durumu</label>
+                <select
+                  value={aiCookingState}
+                  onChange={(e) => setAiCookingState(e.target.value as CookingState)}
+                  className="w-full bg-zinc-900 border border-zinc-700 rounded-lg px-2.5 py-2 text-white"
+                >
+                  <option value="cooked">Pişmiş</option>
+                  <option value="raw">Çiğ / Kuru</option>
+                </select>
+              </div>
+              <div className="flex flex-col justify-between">
+                <label className="flex items-center gap-2 text-zinc-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={includeMilkInDraft}
+                    onChange={(e) => setIncludeMilkInDraft(e.target.checked)}
+                    className="accent-emerald-400"
+                  />
+                  Süt / Sıvı Ekle (Otomatik Sıvı Senkronu)
+                </label>
+                {includeMilkInDraft && (
+                  <div className="flex gap-1.5 mt-1.5">
+                    <select
+                      value={milkType}
+                      onChange={(e) => setMilkType(e.target.value as MilkType)}
+                      className="flex-1 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1.5 text-white"
+                    >
+                      {Object.entries(MILK_PRESETS).map(([key, preset]) => (
+                        <option key={key} value={key}>
+                          {preset.label}
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      type="number"
+                      value={milkVolumeMl}
+                      onChange={(e) => setMilkVolumeMl(Number(e.target.value) || 0)}
+                      className="w-20 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-1.5 text-white text-center"
+                      placeholder="ml"
+                    />
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {milkType === 'custom' && includeMilkInDraft && (
+              <div className="grid grid-cols-4 gap-2 bg-card p-3 rounded-xl border border-zinc-700 text-xs text-center">
+                <div>
+                  <span className="text-[10px] text-zinc-400 block">100ml Kcal</span>
+                  <input
+                    type="number"
+                    value={customMilkPer100ml.kcal}
+                    onChange={(e) =>
+                      setCustomMilkPer100ml({ ...customMilkPer100ml, kcal: Number(e.target.value) })
+                    }
+                    className="w-full bg-zinc-900 border border-zinc-700 rounded py-1 text-white"
+                  />
+                </div>
+                <div>
+                  <span className="text-[10px] text-zinc-400 block">Protein</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={customMilkPer100ml.protein}
+                    onChange={(e) =>
+                      setCustomMilkPer100ml({ ...customMilkPer100ml, protein: Number(e.target.value) })
+                    }
+                    className="w-full bg-zinc-900 border border-zinc-700 rounded py-1 text-white"
+                  />
+                </div>
+                <div>
+                  <span className="text-[10px] text-zinc-400 block">Karb</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={customMilkPer100ml.carbs}
+                    onChange={(e) =>
+                      setCustomMilkPer100ml({ ...customMilkPer100ml, carbs: Number(e.target.value) })
+                    }
+                    className="w-full bg-zinc-900 border border-zinc-700 rounded py-1 text-white"
+                  />
+                </div>
+                <div>
+                  <span className="text-[10px] text-zinc-400 block">Yağ</span>
+                  <input
+                    type="number"
+                    step="0.1"
+                    value={customMilkPer100ml.fat}
+                    onChange={(e) =>
+                      setCustomMilkPer100ml({ ...customMilkPer100ml, fat: Number(e.target.value) })
+                    }
+                    className="w-full bg-zinc-900 border border-zinc-700 rounded py-1 text-white"
+                  />
+                </div>
+              </div>
+            )}
+
             <button
               disabled={loading || !aiText.trim()}
               onClick={() => {
                 setQuestions([]);
                 setAnswers({});
-                runAiFoodAnalysis({});
+                void runAiFoodAnalysis({});
               }}
               className="w-full py-3.5 bg-accent disabled:opacity-50 text-black font-bold rounded-xl flex items-center justify-center gap-2"
             >
@@ -726,9 +1079,10 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                 Yemek Fotoğrafı Çek veya Seç
               </span>
               <span className="text-xs text-zinc-400 mt-1 block">
-                Tabaktaki yemekleri tanır, belirsiz gramajları sorar
+                2. çekimde önceki isteği otomatik iptal eder; manuel gram & pişmiş/çiğ sorar
               </span>
               <input
+                ref={photoInputRef}
                 type="file"
                 accept="image/*"
                 capture="environment"
@@ -737,14 +1091,26 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
               />
             </label>
             {loading && (
-              <div className="flex items-center justify-center gap-2 text-accent text-sm py-2">
-                <Loader2 className="w-5 h-5 animate-spin" /> Fotoğraf analiz ediliyor...
+              <div className="flex items-center justify-center gap-3 text-accent text-sm py-2">
+                <Loader2 className="w-5 h-5 animate-spin" />
+                <span>Fotoğraf analiz ediliyor...</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    analysisSeqRef.current += 1;
+                    cancelPhotoAnalysis();
+                    setLoading(false);
+                  }}
+                  className="text-xs px-2.5 py-1 rounded bg-zinc-800 text-zinc-200 border border-zinc-700"
+                >
+                  İptal
+                </button>
               </div>
             )}
           </div>
         )}
 
-        {/* MOD 4: MİKROFON (SES KAYDI) */}
+        {/* MOD 4: MİKROFON */}
         {mode === 'mic' && pendingItems.length === 0 && questions.length === 0 && (
           <div className="bg-card border border-border rounded-2xl p-6 text-center space-y-4">
             <p className="text-sm text-zinc-300">
@@ -772,7 +1138,7 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
           </div>
         )}
 
-        {/* MOD 5: BESİN ETİKETİ OKUMA (HIQ, Proteinocean, BigJoy vb.) */}
+        {/* MOD 5: BESİN ETİKETİ OKUMA */}
         {mode === 'label' && pendingItems.length === 0 && (
           <div className="space-y-4">
             {!pendingLabel ? (
@@ -782,9 +1148,10 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                   Besin Değerleri Etiketini Çek
                 </span>
                 <span className="text-xs text-zinc-400 mt-1 block">
-                  HIQ, Proteinocean, BigJoy veya veritabanında olmayan paketli ürünlerin arka etiketini oku ve "Ürünlerim"e kaydet
+                  Paketli ürünlerin arka etiketini oku ve "Ürünlerim"e kaydet
                 </span>
                 <input
+                  ref={labelInputRef}
                   type="file"
                   accept="image/*"
                   capture="environment"
@@ -909,13 +1276,11 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                 {savedMeals.map((sm) => (
                   <button
                     key={sm.id}
-                    onClick={() =>
-                      setPendingItems(
-                        sm.items.map((i) => ({
-                          ...i
-                        }))
-                      )
-                    }
+                    onClick={() => {
+                      const items = sm.items.map((i) => ({ ...i }));
+                      setPendingItems(items);
+                      void persistDraft(items);
+                    }}
                     className="w-full text-left p-3 bg-card border border-border rounded-xl flex justify-between items-center"
                   >
                     <div>
@@ -939,12 +1304,13 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                 {frequentFoods.map((f) => (
                   <button
                     key={f.id}
-                    onClick={() =>
-                      setPendingItems([
+                    onClick={() => {
+                      const items: PendingFoodItem[] = [
                         {
                           name: f.name,
                           brand: f.brand,
                           grams: f.grams,
+                          cookingState: f.cookingState,
                           kcal: f.kcal,
                           protein: f.protein,
                           carbs: f.carbs,
@@ -953,8 +1319,10 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                           isLiquid: f.isLiquid,
                           volumeMl: f.volumeMl
                         }
-                      ])
-                    }
+                      ];
+                      setPendingItems(items);
+                      void persistDraft(items);
+                    }}
                     className="w-full text-left p-3 bg-card border border-border rounded-xl flex justify-between items-center"
                   >
                     <div>
@@ -979,12 +1347,13 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                 {recentFoods.map((f) => (
                   <button
                     key={f.id}
-                    onClick={() =>
-                      setPendingItems([
+                    onClick={() => {
+                      const items: PendingFoodItem[] = [
                         {
                           name: f.name,
                           brand: f.brand,
                           grams: f.grams,
+                          cookingState: f.cookingState,
                           kcal: f.kcal,
                           protein: f.protein,
                           carbs: f.carbs,
@@ -993,8 +1362,10 @@ export const FoodLogger: React.FC<Props> = ({ date, initialMeal, onClose, onSave
                           isLiquid: f.isLiquid,
                           volumeMl: f.volumeMl
                         }
-                      ])
-                    }
+                      ];
+                      setPendingItems(items);
+                      void persistDraft(items);
+                    }}
                     className="w-full text-left p-3 bg-card border border-border rounded-xl flex justify-between items-center"
                   >
                     <div>
