@@ -106,9 +106,7 @@ export async function callAiApi(
           await sleep(800 * (attempt + 1), options?.signal);
           continue;
         }
-        throw new Error(
-          is503 ? 'AI modeli şu an yoğun. Tekrar dene veya katalogdan seç.' : msg
-        );
+        throw new Error(is503 ? 'AI modeli şu an yoğun. Tekrar dene veya katalogdan seç.' : msg);
       }
       return data;
     } catch (err: any) {
@@ -127,10 +125,18 @@ export async function callAiApi(
   throw lastError;
 }
 
+export type UnitMode =
+  | 'piece_only'
+  | 'gram_only'
+  | 'ml_only'
+  | 'gram_and_piece'
+  | 'ml_and_piece'
+  | 'gram_and_ml';
+
 export interface PortionPreset {
   label: string;
-  grams: number;
-  unitName: string;
+  amount: number;
+  unitType: 'adet' | 'g' | 'ml' | 'porsiyon' | 'bardak' | 'kutu' | 'sise' | 'olcek';
 }
 
 export type OilType = 'none' | 'olive_oil' | 'butter' | 'sunflower_oil' | 'custom_oil';
@@ -143,36 +149,36 @@ export const OIL_PRESETS: Record<
     label: 'Zeytinyağı',
     per100g: { kcal: 884, protein: 0, carbs: 0, fat: 100 },
     presets: [
-      { label: '1 tatlı kaşığı (5g)', grams: 5, unitName: 'tatlı kaşığı' },
-      { label: '1 yemek kaşığı (15g)', grams: 15, unitName: 'yemek kaşığı' },
-      { label: '25ml', grams: 25, unitName: 'ml' }
+      { label: '1 tatlı kaşığı (5g)', amount: 5, unitType: 'g' },
+      { label: '1 yemek kaşığı (15g)', amount: 15, unitType: 'g' },
+      { label: '25ml', amount: 25, unitType: 'ml' }
     ]
   },
   butter: {
     label: 'Tereyağı',
     per100g: { kcal: 717, protein: 0.9, carbs: 0.1, fat: 81 },
     presets: [
-      { label: '1 tatlı kaşığı (5g)', grams: 5, unitName: 'tatlı kaşığı' },
-      { label: '1 yemek kaşığı (15g)', grams: 15, unitName: 'yemek kaşığı' },
-      { label: '25g', grams: 25, unitName: 'g' }
+      { label: '1 tatlı kaşığı (5g)', amount: 5, unitType: 'g' },
+      { label: '1 yemek kaşığı (15g)', amount: 15, unitType: 'g' },
+      { label: '25g', amount: 25, unitType: 'g' }
     ]
   },
   sunflower_oil: {
     label: 'Sıvı Yağ (Ayçiçek)',
     per100g: { kcal: 884, protein: 0, carbs: 0, fat: 100 },
     presets: [
-      { label: '1 tatlı kaşığı (5g)', grams: 5, unitName: 'tatlı kaşığı' },
-      { label: '1 yemek kaşığı (15g)', grams: 15, unitName: 'yemek kaşığı' },
-      { label: '25ml', grams: 25, unitName: 'ml' }
+      { label: '1 tatlı kaşığı (5g)', amount: 5, unitType: 'g' },
+      { label: '1 yemek kaşığı (15g)', amount: 15, unitType: 'g' },
+      { label: '25ml', amount: 25, unitType: 'ml' }
     ]
   },
   custom_oil: {
     label: 'Özel Yağ',
     per100g: { kcal: 884, protein: 0, carbs: 0, fat: 100 },
     presets: [
-      { label: '1 tatlı kaşığı (5g)', grams: 5, unitName: 'tatlı kaşığı' },
-      { label: '1 yemek kaşığı (15g)', grams: 15, unitName: 'yemek kaşığı' },
-      { label: '25ml', grams: 25, unitName: 'ml' }
+      { label: '1 tatlı kaşığı (5g)', amount: 5, unitType: 'g' },
+      { label: '1 yemek kaşığı (15g)', amount: 15, unitType: 'g' },
+      { label: '25ml', amount: 25, unitType: 'ml' }
     ]
   }
 };
@@ -190,109 +196,95 @@ function normalizeTr(text: string): string {
     .trim();
 }
 
-export function supportsCookingState(name: string, isLiquid?: boolean): boolean {
-  if (isLiquid) return false;
+export function getUnitModeForFood(name: string, isLiquid?: boolean): UnitMode {
   const n = normalizeTr(name);
-  const nonCookable = [
-    'sogus',
-    'salatalik',
-    'domates',
-    'biber',
-    'marul',
-    'roka',
-    'simit',
-    'pogaca',
-    'ekmek',
-    'sut',
-    'ayran',
-    'kefir',
-    'kahve',
-    'cay',
-    'whey',
-    'protein tozu',
-    'zeytinyagi',
-    'tereyagi',
-    'sivi yag',
-    'peynir',
-    'lor',
-    'yogurt',
-    'ceviz',
-    'badem',
-    'findik',
-    'ton baligi'
-  ];
-  return !nonCookable.some((k) => n.includes(k));
+  if (n.includes('su') && isLiquid) return 'ml_only';
+  if (n.includes('yag') || n.includes('tereyag')) return 'gram_and_ml';
+  if (isLiquid || n.includes('ayran') || n.includes('sut') || n.includes('kefir') || n.includes('kola') || n.includes('kahve') || n.includes('latte')) {
+    return 'ml_and_piece';
+  }
+  if (n.includes('simit') || n.includes('pogaca') || n.includes('acma') || n.includes('yumurta')) {
+    return 'piece_only';
+  }
+  if (n.includes('whey') || n.includes('protein tozu') || n.includes('olcek')) {
+    return 'gram_and_piece';
+  }
+  if (n.includes('pilav') || n.includes('makarna') || n.includes('bulgur') || n.includes('kinoa') || n.includes('corba')) {
+    return 'gram_and_piece';
+  }
+  return 'gram_only';
 }
 
-// FatSecret / BDA uyumlu ürüne özel porsiyon listesi
 export function getPortionPresetsForFood(name: string, isLiquid?: boolean): PortionPreset[] {
+  const mode = getUnitModeForFood(name, isLiquid);
   const n = normalizeTr(name);
 
-  if (n.includes('ceviz') || n.includes('badem') || n.includes('findik')) {
+  if (mode === 'piece_only') {
+    if (n.includes('yumurta')) {
+      return [
+        { label: '1 adet (55g)', amount: 55, unitType: 'adet' },
+        { label: '2 adet (110g)', amount: 110, unitType: 'adet' },
+        { label: '3 adet (165g)', amount: 165, unitType: 'adet' }
+      ];
+    }
     return [
-      { label: '1 avuç (30g)', grams: 30, unitName: 'avuç' },
-      { label: '15g', grams: 15, unitName: 'g' },
-      { label: '50g', grams: 50, unitName: 'g' },
-      { label: '100g', grams: 100, unitName: 'g' }
+      { label: '0.5 adet (45g)', amount: 45, unitType: 'adet' },
+      { label: '1 adet (90g)', amount: 90, unitType: 'adet' },
+      { label: '2 adet (180g)', amount: 180, unitType: 'adet' }
     ];
   }
-  if (n.includes('kinoa')) {
+  if (mode === 'ml_only') {
     return [
-      { label: '1 porsiyon (125g)', grams: 125, unitName: 'porsiyon' },
-      { label: '1 kase (185g)', grams: 185, unitName: 'kase' },
-      { label: '100g', grams: 100, unitName: 'g' },
-      { label: '250g', grams: 250, unitName: 'g' }
+      { label: '200 ml', amount: 200, unitType: 'ml' },
+      { label: '330 ml', amount: 330, unitType: 'ml' },
+      { label: '500 ml', amount: 500, unitType: 'ml' }
     ];
   }
-  if (n.includes('simit')) {
+  if (mode === 'ml_and_piece') {
     return [
-      { label: '0.5 adet (45g)', grams: 45, unitName: 'adet' },
-      { label: '1 adet (90g)', grams: 90, unitName: 'adet' },
-      { label: '2 adet (180g)', grams: 180, unitName: 'adet' }
+      { label: '1 fincan (100ml)', amount: 100, unitType: 'bardak' },
+      { label: '1 bardak (200ml)', amount: 200, unitType: 'bardak' },
+      { label: '1 kutu (330ml)', amount: 330, unitType: 'kutu' },
+      { label: '1 şişe (500ml)', amount: 500, unitType: 'sise' }
     ];
   }
-  if (n.includes('yumurta')) {
+  if (mode === 'gram_and_ml') {
     return [
-      { label: '1 adet (55g)', grams: 55, unitName: 'adet' },
-      { label: '2 adet (110g)', grams: 110, unitName: 'adet' },
-      { label: '3 adet (165g)', grams: 165, unitName: 'adet' }
+      { label: '1 tatlı kaşığı (5g)', amount: 5, unitType: 'g' },
+      { label: '1 yemek kaşığı (15g)', amount: 15, unitType: 'g' },
+      { label: '25 ml', amount: 25, unitType: 'ml' }
     ];
   }
   if (n.includes('whey') || n.includes('protein tozu') || n.includes('olcek')) {
     return [
-      { label: '1 ölçek (30g)', grams: 30, unitName: 'ölçek' },
-      { label: '1.5 ölçek (45g)', grams: 45, unitName: 'ölçek' },
-      { label: '2 ölçek (60g)', grams: 60, unitName: 'ölçek' }
+      { label: '1 ölçek (30g)', amount: 30, unitType: 'olcek' },
+      { label: '1.5 ölçek (45g)', amount: 45, unitType: 'olcek' },
+      { label: '2 ölçek (60g)', amount: 60, unitType: 'olcek' }
     ];
   }
-  if (n.includes('yag') || n.includes('tereyag')) {
+  if (mode === 'gram_and_piece') {
     return [
-      { label: '1 tatlı kaşığı (5g)', grams: 5, unitName: 'tatlı kaşığı' },
-      { label: '1 yemek kaşığı (15g)', grams: 15, unitName: 'yemek kaşığı' },
-      { label: '25ml', grams: 25, unitName: 'ml' }
-    ];
-  }
-  if (isLiquid || n.includes('sut') || n.includes('ayran') || n.includes('kefir') || n.includes('kola') || n.includes('kahve')) {
-    return [
-      { label: '1 fincan (100ml)', grams: 100, unitName: 'fincan' },
-      { label: '1 bardak (200ml)', grams: 200, unitName: 'bardak' },
-      { label: '1 kutu (330ml)', grams: 330, unitName: 'kutu' },
-      { label: '1 şişe (500ml)', grams: 500, unitName: 'şişe' }
-    ];
-  }
-  if (n.includes('pilav') || n.includes('makarna') || n.includes('bulgur') || n.includes('corba')) {
-    return [
-      { label: '1 porsiyon (160g)', grams: 160, unitName: 'porsiyon' },
-      { label: '1 kase (220g)', grams: 220, unitName: 'kase' },
-      { label: '100g', grams: 100, unitName: 'g' },
-      { label: '300g', grams: 300, unitName: 'g' }
+      { label: '1 porsiyon (150g)', amount: 150, unitType: 'porsiyon' },
+      { label: '100 g', amount: 100, unitType: 'g' },
+      { label: '200 g', amount: 200, unitType: 'g' }
     ];
   }
   return [
-    { label: '100g', grams: 100, unitName: 'g' },
-    { label: '150g', grams: 150, unitName: 'g' },
-    { label: '200g', grams: 200, unitName: 'g' }
+    { label: '30 g', amount: 30, unitType: 'g' },
+    { label: '100 g', amount: 100, unitType: 'g' },
+    { label: '200 g', amount: 200, unitType: 'g' }
   ];
+}
+
+export function supportsCookingState(name: string, isLiquid?: boolean): boolean {
+  if (isLiquid) return false;
+  const n = normalizeTr(name);
+  const nonCookable = [
+    'sogus', 'salatalik', 'domates', 'biber', 'simit', 'pogaca', 'ekmek',
+    'sut', 'ayran', 'kefir', 'kahve', 'whey', 'protein tozu', 'yag', 'tereyag',
+    'peynir', 'lor', 'yogurt', 'ceviz', 'badem', 'findik', 'ton baligi'
+  ];
+  return !nonCookable.some((k) => n.includes(k));
 }
 
 export function getCookingDensityMultiplier(
@@ -364,30 +356,26 @@ export function computeMilkMacros(milkType: MilkType, volumeMl: number, customPe
   };
 }
 
-// Genişletilmiş Türkiye Market & Mutfak Kataloğu
 export const LOCAL_TURKISH_FOOD_CATALOG: CatalogFoodItem[] = [
   { id: 'tr_pirinc_cig', name: 'Pirinç (Çiğ / Kuru)', category: 'Tahıl', cookingState: 'raw', servingSizeGrams: 100, per100g: { kcal: 360, protein: 6.8, carbs: 79.5, fat: 0.6 }, source: 'Veritabanı' },
-  { id: 'tr_pilav_pismis', name: 'Pirinç Pilavı (Pişmiş)', category: 'Tahıl', cookingState: 'cooked', servingSizeGrams: 160, per100g: { kcal: 130, protein: 2.7, carbs: 28.2, fat: 0.3 }, source: 'Veritabanı' },
+  { id: 'tr_pilav_pismis', name: 'Pirinç Pilavı (Pişmiş)', category: 'Tahıl', cookingState: 'cooked', servingSizeGrams: 150, per100g: { kcal: 130, protein: 2.7, carbs: 28.2, fat: 0.3 }, source: 'Veritabanı' },
   { id: 'tr_bulgur_cig', name: 'Bulgur (Çiğ / Kuru)', category: 'Tahıl', cookingState: 'raw', servingSizeGrams: 100, per100g: { kcal: 342, protein: 12.3, carbs: 75.9, fat: 1.3 }, source: 'Veritabanı' },
-  { id: 'tr_bulgur_pismis', name: 'Bulgur Pilavı (Pişmiş)', category: 'Tahıl', cookingState: 'cooked', servingSizeGrams: 160, per100g: { kcal: 112, protein: 3.6, carbs: 22.4, fat: 0.8 }, source: 'Veritabanı' },
+  { id: 'tr_bulgur_pismis', name: 'Bulgur Pilavı (Pişmiş)', category: 'Tahıl', cookingState: 'cooked', servingSizeGrams: 150, per100g: { kcal: 112, protein: 3.6, carbs: 22.4, fat: 0.8 }, source: 'Veritabanı' },
   { id: 'tr_kinoa', name: 'Kinoa (Pişmiş)', category: 'Tahıl', cookingState: 'cooked', servingSizeGrams: 125, per100g: { kcal: 120, protein: 4.4, carbs: 21.3, fat: 1.9 }, source: 'Veritabanı' },
   { id: 'tr_yulaf', name: 'Yulaf Ezmesi (Kuru)', category: 'Tahıl', cookingState: 'raw', servingSizeGrams: 60, per100g: { kcal: 372, protein: 13.5, carbs: 60.0, fat: 7.0 }, source: 'Veritabanı' },
-  { id: 'tr_makarna_cig', name: 'Makarna (Çiğ / Kuru)', category: 'Tahıl', cookingState: 'raw', servingSizeGrams: 100, per100g: { kcal: 358, protein: 12.0, carbs: 73.0, fat: 1.5 }, source: 'Veritabanı' },
   { id: 'tr_makarna_pismis', name: 'Makarna (Pişmiş)', category: 'Tahıl', cookingState: 'cooked', servingSizeGrams: 180, per100g: { kcal: 155, protein: 5.5, carbs: 30.8, fat: 0.9 }, source: 'Veritabanı' },
   { id: 'tr_tavuk_cig', name: 'Tavuk Göğsü (Çiğ)', category: 'Et & Tavuk', cookingState: 'raw', servingSizeGrams: 150, per100g: { kcal: 120, protein: 22.5, carbs: 0, fat: 2.6 }, source: 'Veritabanı' },
   { id: 'tr_tavuk_pismis', name: 'Tavuk Göğsü (Pişmiş)', category: 'Et & Tavuk', cookingState: 'cooked', servingSizeGrams: 150, per100g: { kcal: 165, protein: 31.0, carbs: 0, fat: 3.6 }, source: 'Veritabanı' },
   { id: 'tr_hindi_pismis', name: 'Hindi Göğsü (Pişmiş)', category: 'Et & Tavuk', cookingState: 'cooked', servingSizeGrams: 150, per100g: { kcal: 147, protein: 30.1, carbs: 0, fat: 2.1 }, source: 'Veritabanı' },
   { id: 'tr_kiyma_pismis', name: 'Dana Kıyma Az Yağlı (Pişmiş)', category: 'Et & Tavuk', cookingState: 'cooked', servingSizeGrams: 150, per100g: { kcal: 185, protein: 27.5, carbs: 0, fat: 7.5 }, source: 'Veritabanı' },
-  { id: 'tr_ton_baligi', name: 'Ton Balığı (Suda Konserve, Süzülmüş)', category: 'Balık', cookingState: 'unknown', servingSizeGrams: 100, per100g: { kcal: 116, protein: 25.5, carbs: 0, fat: 0.8 }, source: 'Veritabanı' },
+  { id: 'tr_ton_baligi', name: 'Ton Balığı (Suda Konserve)', category: 'Balık', cookingState: 'unknown', servingSizeGrams: 100, per100g: { kcal: 116, protein: 25.5, carbs: 0, fat: 0.8 }, source: 'Veritabanı' },
   { id: 'tr_ceviz', name: 'Ceviz İçi', category: 'Kuruyemiş', cookingState: 'unknown', servingSizeGrams: 30, per100g: { kcal: 654, protein: 15.2, carbs: 13.7, fat: 65.2 }, source: 'Veritabanı' },
   { id: 'tr_badem', name: 'Badem Çiğ', category: 'Kuruyemiş', cookingState: 'unknown', servingSizeGrams: 30, per100g: { kcal: 579, protein: 21.2, carbs: 21.6, fat: 49.9 }, source: 'Veritabanı' },
   { id: 'tr_findik', name: 'Fındık İçi', category: 'Kuruyemiş', cookingState: 'unknown', servingSizeGrams: 30, per100g: { kcal: 628, protein: 15.0, carbs: 16.7, fat: 60.8 }, source: 'Veritabanı' },
   { id: 'tr_simit', name: 'Simit (1 Adet ~90g)', category: 'Market & Fırın', cookingState: 'unknown', servingSizeGrams: 90, per100g: { kcal: 310, protein: 9.2, carbs: 56.0, fat: 5.5 }, source: 'Veritabanı' },
   { id: 'tr_yumurta', name: 'Yumurta (1 Adet ~55g)', category: 'Kahvaltı', cookingState: 'cooked', servingSizeGrams: 55, per100g: { kcal: 155, protein: 13.0, carbs: 1.1, fat: 11.0 }, source: 'Veritabanı' },
   { id: 'tr_lor', name: 'Lor Peyniri', category: 'Süt Ürünleri', cookingState: 'unknown', servingSizeGrams: 100, per100g: { kcal: 112, protein: 16.5, carbs: 3.0, fat: 3.5 }, source: 'Veritabanı' },
-  { id: 'tr_suzme_peynir', name: 'Süzme Beyaz Peynir', category: 'Süt Ürünleri', cookingState: 'unknown', servingSizeGrams: 100, per100g: { kcal: 210, protein: 14.0, carbs: 2.5, fat: 16.0 }, source: 'Veritabanı' },
   { id: 'tr_yogurt', name: 'Yoğurt (Tam Yağlı)', category: 'Süt Ürünleri', cookingState: 'unknown', servingSizeGrams: 200, per100g: { kcal: 61, protein: 3.5, carbs: 4.7, fat: 3.3 }, source: 'Veritabanı' },
-  { id: 'tr_sogus', name: 'Söğüş (Domates, Salatalık, Biber)', category: 'Sebze', cookingState: 'unknown', servingSizeGrams: 150, per100g: { kcal: 20, protein: 0.9, carbs: 4.1, fat: 0.2 }, source: 'Veritabanı' },
   { id: 'tr_whey', name: 'Whey Protein Tozu (1 Ölçek 30g)', category: 'Supplement', cookingState: 'unknown', servingSizeGrams: 30, per100g: { kcal: 390, protein: 78.0, carbs: 7.5, fat: 5.5 }, source: 'Veritabanı' },
   { id: 'tr_zeytinyagi', name: 'Zeytinyağı', category: 'Yağ', cookingState: 'unknown', servingSizeGrams: 15, per100g: { kcal: 884, protein: 0, carbs: 0, fat: 100 }, source: 'Veritabanı', isLiquid: true, defaultVolumeMl: 15 },
   { id: 'tr_tereyagi', name: 'Tereyağı', category: 'Yağ', cookingState: 'unknown', servingSizeGrams: 15, per100g: { kcal: 717, protein: 0.9, carbs: 0.1, fat: 81 }, source: 'Veritabanı' },
@@ -397,54 +385,13 @@ export const LOCAL_TURKISH_FOOD_CATALOG: CatalogFoodItem[] = [
   { id: 'tr_kola_zero', name: 'Şekersiz Kola', category: 'İçecek', cookingState: 'unknown', servingSizeGrams: 330, per100g: { kcal: 0.2, protein: 0, carbs: 0, fat: 0 }, source: 'Veritabanı', isLiquid: true, defaultVolumeMl: 330 }
 ];
 
-function isLikelyForeignNoise(name: string): boolean {
-  const n = normalizeTr(name);
-  return (
-    n.includes('schoko') ||
-    n.includes('bio ') ||
-    n.includes('weisbrot') ||
-    n.includes('kase') && !n.includes('pilav') && !n.includes('corba')
-  );
-}
-
 export async function searchFoodDatabase(params: { query?: string; barcode?: string; onlyLiquids?: boolean }) {
   const qNorm = params.query ? normalizeTr(params.query) : '';
-  let matches = LOCAL_TURKISH_FOOD_CATALOG.filter((item) => {
+  return LOCAL_TURKISH_FOOD_CATALOG.filter((item) => {
     if (params.onlyLiquids && !item.isLiquid && item.category !== 'İçecek') return false;
     if (!qNorm) return true;
     return normalizeTr(item.name).includes(qNorm) || normalizeTr(item.category).includes(qNorm);
   });
-
-  if (matches.length === 0 && (params.query || params.barcode)) {
-    try {
-      const sp = new URLSearchParams();
-      if (params.query) sp.set('query', params.query);
-      if (params.barcode) sp.set('barcode', params.barcode);
-      const res = await fetch(`/api/food-search?${sp.toString()}`, {
-        headers: { 'x-app-password': getStoredPassword() }
-      });
-      if (res.ok) {
-        const data = await res.json();
-        const remote = Array.isArray(data.results) ? data.results : [];
-        matches = remote
-          .filter((r: any) => !isLikelyForeignNoise(r.name || ''))
-          .slice(0, 8)
-          .map((r: any, idx: number) => ({
-            id: r.id || `tr_rem_${idx}`,
-            name: r.name || params.query || 'Ürün',
-            brand: r.brand || '',
-            category: r.category || 'Veritabanı',
-            cookingState: (r.cookingState as CookingState) || 'unknown',
-            servingSizeGrams: Number(r.servingSizeGrams) || 100,
-            per100g: r.per100g || { kcal: 0, protein: 0, carbs: 0, fat: 0 },
-            source: 'Veritabanı' as DataSourceType,
-            isLiquid: Boolean(r.isLiquid),
-            defaultVolumeMl: r.defaultVolumeMl
-          }));
-      }
-    } catch {}
-  }
-  return matches;
 }
 
 export function compressImageToBase64(file: File, maxDim = 768): Promise<{ base64: string; mimeType: string }> {
@@ -519,19 +466,46 @@ export function calculateTdeeStats(profile: UserProfile) {
   };
 }
 
+export type WeightGoal = 'cut' | 'maintain' | 'bulk';
+
 export async function estimateTdeeWithAi(params: {
   profile: UserProfile;
   recentWorkouts: WorkoutEntry[];
+  goal?: WeightGoal;
   extraNotes?: string;
   signal?: AbortSignal;
-}): Promise<AiTdeeEstimate> {
+}): Promise<{
+  estimatedTdeeKcal: number;
+  bmrKcal: number;
+  proteinGrams: number;
+  carbsGrams: number;
+  fatGrams: number;
+  reasoning: string;
+}> {
   const base = calculateTdeeStats(params.profile);
   const weeklyBurn = params.recentWorkouts.reduce((acc, w) => acc + (w.estimatedCalories || 0), 0);
+  const maintenance = Math.max(1200, Math.round(base.calculatedTdeeKcal + weeklyBurn * 0.2));
+  const goal = params.goal || 'maintain';
+
+  const optimalKcal =
+    goal === 'cut'
+      ? Math.max(1200, maintenance - 450)
+      : goal === 'bulk'
+      ? maintenance + 350
+      : maintenance;
+
+  const w = params.profile.weightKg || 75;
+  const proteinGrams = Math.round(w * (goal === 'cut' ? 2.1 : goal === 'bulk' ? 1.9 : 1.8));
+  const fatGrams = Math.round(w * (goal === 'cut' ? 0.75 : 0.9));
+  const carbsGrams = Math.max(50, Math.round((optimalKcal - proteinGrams * 4 - fatGrams * 9) / 4));
+
   return {
-    estimatedTdeeKcal: Math.round(base.calculatedTdeeKcal + weeklyBurn * 0.25),
+    estimatedTdeeKcal: optimalKcal,
     bmrKcal: base.bmrKcal,
-    reasoning: 'Profil ve antrenman yüküne göre hesaplandı.',
-    updatedAt: Date.now()
+    proteinGrams,
+    carbsGrams,
+    fatGrams,
+    reasoning: `${goal === 'cut' ? 'Kilo verme' : goal === 'bulk' ? 'Kilo alma' : 'Koruma'} hedefine göre hesaplandı.`
   };
 }
 

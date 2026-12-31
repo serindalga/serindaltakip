@@ -6,7 +6,8 @@ import {
   getStoredPassword,
   setStoredPassword,
   calculateTdeeStats,
-  estimateTdeeWithAi
+  estimateTdeeWithAi,
+  WeightGoal
 } from '../services/apiClient';
 
 interface Props {
@@ -22,10 +23,10 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
     macroRatios: { ...profile.macroRatios }
   });
 
+  const [goal, setGoal] = useState<WeightGoal>('maintain');
   const [proteinG, setProteinG] = useState<number>(initialStats.proteinGrams || 0);
   const [carbsG, setCarbsG] = useState<number>(initialStats.carbsGrams || 0);
   const [fatG, setFatG] = useState<number>(initialStats.fatGrams || 0);
-  const [autoKcalFromMacros, setAutoKcalFromMacros] = useState<boolean>(true);
 
   const [password, setPassword] = useState(getStoredPassword());
   const [msg, setMsg] = useState('');
@@ -33,7 +34,7 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
   const [aiNotes, setAiNotes] = useState('');
   const aiControllerRef = useRef<AbortController | null>(null);
 
-  const calculatedMacrosKcal = Math.max(0, Math.round(proteinG * 4 + carbsG * 4 + fatG * 9));
+  const macroDerivedKcal = Math.max(0, Math.round(proteinG * 4 + carbsG * 4 + fatG * 9));
 
   function updateMacroGrams(nextP: number, nextC: number, nextF: number) {
     const p = Math.max(0, nextP);
@@ -50,7 +51,7 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
 
     setForm((prev) => ({
       ...prev,
-      customCalorieTarget: autoKcalFromMacros ? sumKcal : prev.customCalorieTarget,
+      customCalorieTarget: sumKcal,
       macroRatios: { proteinPct: pPct, carbsPct: cPct, fatPct: fPct }
     }));
   }
@@ -67,15 +68,27 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
       const estimate = await estimateTdeeWithAi({
         profile: form,
         recentWorkouts: workouts,
+        goal,
         extraNotes: aiNotes,
         signal: ctrl.signal
       });
+      setProteinG(estimate.proteinGrams);
+      setCarbsG(estimate.carbsGrams);
+      setFatG(estimate.fatGrams);
+      const derived = estimate.proteinGrams * 4 + estimate.carbsGrams * 4 + estimate.fatGrams * 9;
       setForm((prev) => ({
         ...prev,
-        aiTdeeEstimate: estimate,
-        customCalorieTarget: estimate.estimatedTdeeKcal
+        aiTdeeEstimate: {
+          estimatedTdeeKcal: estimate.estimatedTdeeKcal,
+          bmrKcal: estimate.bmrKcal,
+          reasoning: estimate.reasoning,
+          updatedAt: Date.now()
+        },
+        customCalorieTarget: derived
       }));
-      setMsg(`Tahmini Harcama: ${estimate.estimatedTdeeKcal} kcal/gün`);
+      setMsg(
+        `Optimal hedef: ${derived} kcal (P:${estimate.proteinGrams}g K:${estimate.carbsGrams}g Y:${estimate.fatGrams}g)`
+      );
     } catch (err: any) {
       setMsg(err?.message || 'Durduruldu.');
     } finally {
@@ -88,7 +101,7 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
     setStoredPassword(password);
     const finalProfile: UserProfile = {
       ...form,
-      customCalorieTarget: autoKcalFromMacros ? calculatedMacrosKcal : form.customCalorieTarget
+      customCalorieTarget: macroDerivedKcal
     };
     await dbService.saveProfile(finalProfile);
     onUpdated();
@@ -117,13 +130,20 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
         />
       </div>
 
-      <form onSubmit={(e) => void handleSave(e)} className="bg-card border border-border rounded-2xl p-4 space-y-3">
+      <form
+        onSubmit={(e) => void handleSave(e)}
+        className="bg-card border border-border rounded-2xl p-4 space-y-3"
+      >
         <div className="flex justify-between items-center">
           <h3 className="font-bold text-sm text-white flex items-center gap-2">
             <UserCheck className="w-4 h-4 text-accent" /> Kişisel Bilgiler & Makrolar
           </h3>
           <span className="text-xs bg-zinc-900 px-2.5 py-1 rounded-lg text-accent font-bold">
-            {tdee > 0 ? `${tdee} kcal` : 'Girilmedi'}
+            {macroDerivedKcal > 0
+              ? `${macroDerivedKcal} kcal`
+              : tdee > 0
+              ? `${tdee} kcal`
+              : 'Girilmedi'}
           </span>
         </div>
 
@@ -132,7 +152,9 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
             <label className="text-zinc-400 block mb-1">Cinsiyet</label>
             <select
               value={form.gender}
-              onChange={(e) => setForm({ ...form, gender: e.target.value as 'male' | 'female' })}
+              onChange={(e) =>
+                setForm({ ...form, gender: e.target.value as 'male' | 'female' })
+              }
               className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2.5 text-white"
             >
               <option value="male">Erkek</option>
@@ -172,19 +194,35 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
           </div>
         </div>
 
-        <div className="text-xs">
-          <label className="text-zinc-400 block mb-1">Günlük Aktivite</label>
-          <select
-            value={form.activityLevel}
-            onChange={(e) => setForm({ ...form, activityLevel: e.target.value as ActivityLevel })}
-            className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2.5 text-white"
-          >
-            <option value="sedentary">Masa Başı (x1.2)</option>
-            <option value="light">Hafif (x1.375)</option>
-            <option value="moderate">Orta (x1.55)</option>
-            <option value="active">Aktif (x1.725)</option>
-            <option value="very_active">Çok Aktif (x1.9)</option>
-          </select>
+        <div className="grid grid-cols-2 gap-2 text-xs">
+          <div>
+            <label className="text-zinc-400 block mb-1">Günlük Aktivite</label>
+            <select
+              value={form.activityLevel}
+              onChange={(e) =>
+                setForm({ ...form, activityLevel: e.target.value as ActivityLevel })
+              }
+              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2.5 text-white"
+            >
+              <option value="sedentary">Masa Başı (x1.2)</option>
+              <option value="light">Hafif (x1.375)</option>
+              <option value="moderate">Orta (x1.55)</option>
+              <option value="active">Aktif (x1.725)</option>
+              <option value="very_active">Çok Aktif (x1.9)</option>
+            </select>
+          </div>
+          <div>
+            <label className="text-zinc-400 block mb-1">Hedef Odak</label>
+            <select
+              value={goal}
+              onChange={(e) => setGoal(e.target.value as WeightGoal)}
+              className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2.5 text-white"
+            >
+              <option value="cut">Kilo Verme</option>
+              <option value="maintain">Koruma</option>
+              <option value="bulk">Kilo Alma</option>
+            </select>
+          </div>
         </div>
 
         <div className="bg-zinc-900/80 border border-zinc-800 rounded-xl p-3 space-y-2 text-xs">
@@ -202,8 +240,12 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
               onClick={() => void handleAiTdeeEstimate()}
               className="flex-1 py-2 bg-zinc-800 text-accent font-semibold rounded-lg flex items-center justify-center gap-1.5"
             >
-              {aiLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-              Harcamayı Hesapla
+              {aiLoading ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              AI ile Optimal Harcama & Makro Bul
             </button>
             {aiLoading && (
               <button
@@ -223,15 +265,9 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
         <div className="bg-zinc-900/80 border border-zinc-800 rounded-xl p-3 space-y-2.5 text-xs">
           <div className="flex items-center justify-between">
             <span className="font-semibold text-white">Makro Hedefleri (Gram)</span>
-            <label className="flex items-center gap-1.5 text-[11px] text-accent cursor-pointer">
-              <input
-                type="checkbox"
-                checked={autoKcalFromMacros}
-                onChange={(e) => setAutoKcalFromMacros(e.target.checked)}
-                className="accent-emerald-400"
-              />
-              Otomatik Kcal
-            </label>
+            <span className="text-[11px] text-emerald-400 font-bold">
+              Toplam: {macroDerivedKcal} kcal
+            </span>
           </div>
 
           <div className="grid grid-cols-3 gap-2 text-center">
@@ -264,33 +300,22 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
             </div>
           </div>
 
-          <div className="grid grid-cols-2 gap-2 pt-1">
-            <div>
-              <label className="text-[10px] text-zinc-400 block mb-1">Su Hedefi (L)</label>
-              <input
-                type="number"
-                step="0.1"
-                value={form.waterGoalLiters}
-                onChange={(e) => setForm({ ...form, waterGoalLiters: Number(e.target.value) })}
-                className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-2 text-white"
-              />
-            </div>
-            <div>
-              <label className="text-[10px] text-zinc-400 block mb-1">Kalori Hedefi</label>
-              <input
-                type="number"
-                disabled={autoKcalFromMacros}
-                value={autoKcalFromMacros ? calculatedMacrosKcal : form.customCalorieTarget || ''}
-                onChange={(e) =>
-                  setForm({ ...form, customCalorieTarget: e.target.value ? Number(e.target.value) : undefined })
-                }
-                className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-2 text-white disabled:opacity-70"
-              />
-            </div>
+          <div>
+            <label className="text-[10px] text-zinc-400 block mb-1">Su Hedefi (L)</label>
+            <input
+              type="number"
+              step="0.1"
+              value={form.waterGoalLiters}
+              onChange={(e) => setForm({ ...form, waterGoalLiters: Number(e.target.value) })}
+              className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-2 text-white"
+            />
           </div>
         </div>
 
-        <button type="submit" className="w-full py-3 bg-accent text-black font-bold rounded-xl text-sm flex items-center justify-center gap-2">
+        <button
+          type="submit"
+          className="w-full py-3 bg-accent text-black font-bold rounded-xl text-sm flex items-center justify-center gap-2"
+        >
           <Check className="w-4 h-4" /> Kaydet
         </button>
       </form>
