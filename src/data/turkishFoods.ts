@@ -25,66 +25,80 @@ export interface OfflineFoodItem {
 const CACHE_KEY = 'makrotakip_food_cache_v1';
 
 const RAW_ENTRIES: [string, string, number, number, number, number, boolean?, string?, string?, boolean?][] = [
-  // Patates türleri (özel kurallar)
+  // Patates türleri
   ['Patates (Çiğ)', 'Manav', 77, 2.0, 17.5, 0.1, false, 'potato raw patates', 'potato', false],
   ['Haşlanmış Patates', 'Ev Yapımı', 87, 1.9, 20.1, 0.1, false, 'boiled potato patates haslama', 'potato', false],
   ['Patates Püresi', 'Ev Yapımı', 113, 2.0, 17.3, 4.2, false, 'mashed potato pure', 'potato_mash', true],
   ['Patates Kızartması', 'Türk Mutfağı', 312, 3.4, 41.4, 14.7, false, 'french fries patates tava', 'potato_fries', true],
 
-  // Çilek & Meyveler
+  // Küçük taneli meyveler (adet, kase, gram)
   ['Çilek', 'Manav', 32, 0.7, 7.7, 0.3, false, 'strawberry cilek', 'strawberry', false],
-  ['Elma', 'Manav', 52, 0.3, 13.8, 0.2, false, 'apple elma', 'fruit', false],
-  ['Muz', 'Manav', 89, 1.1, 22.8, 0.3, false, 'banana muz', 'fruit', false],
-  ['Portakal', 'Manav', 47, 0.9, 11.8, 0.1, false, 'orange portakal', 'fruit', false],
-  ['Mandalina', 'Manav', 53, 0.8, 13.3, 0.3, false, 'tangerine mandalina', 'fruit', false],
-  ['Armut', 'Manav', 57, 0.4, 15.2, 0.1, false, 'pear armut', 'fruit', false],
-  ['Kiraz', 'Manav', 63, 1.1, 16.0, 0.2, false, 'cherry kiraz', 'fruit', false],
-  ['Vişne', 'Manav', 50, 1.0, 12.2, 0.3, false, 'sour cherry visne', 'fruit', false],
-  ['Üzüm', 'Manav', 69, 0.7, 18.1, 0.2, false, 'grapes uzum', 'fruit', false],
-  ['Karpuz', 'Manav', 30, 0.6, 7.6, 0.2, false, 'watermelon karpuz', 'fruit', false],
-  ['Kavun', 'Manav', 34, 0.8, 8.2, 0.2, false, 'melon kavun', 'fruit', false],
-  ['Şeftali', 'Manav', 39, 0.9, 9.5, 0.3, false, 'peach seftali', 'fruit', false],
-  ['Kayısı', 'Manav', 48, 1.4, 11.1, 0.4, false, 'apricot kayisi', 'fruit', false],
-  ['Kuru Kayısı', 'Kuruyemişçi', 241, 3.4, 62.6, 0.5, false, 'dried apricot kuru kayisi', 'fruit', false],
-  ['İncir', 'Manav', 74, 0.8, 19.2, 0.3, false, 'fig incir', 'fruit', false],
-  ['Kuru İncir', 'Kuruyemişçi', 249, 3.3, 63.9, 0.9, false, 'dried fig kuru incir', 'fruit', false],
-  ['Hurma', 'Manav', 277, 1.8, 75.0, 0.2, false, 'dates hurma', 'fruit', false],
-  ['Nar', 'Manav', 83, 1.7, 18.7, 1.2, false, 'pomegranate nar', 'fruit', false],
-  ['Kivi', 'Manav', 61, 1.1, 14.7, 0.5, false, 'kiwi kivi', 'fruit', false],
-  ['Limon', 'Manav', 29, 1.1, 9.3, 0.3, false, 'lemon limon', 'fruit', false],
-  ['Avokado', 'Manav', 160, 2.0, 8.5, 14.7, false, 'avocado avokado', 'fruit', false],
-  ['Greyfurt', 'Manav', 42, 0.8, 10.7, 0.1, false, 'grapefruit greyfurt', 'fruit', false],
-  ['Ananas', 'Manav', 50, 0.5, 13.1, 0.1, false, 'pineapple ananas', 'fruit', false],
+  ['Kiraz', 'Manav', 63, 1.1, 16.0, 0.2, false, 'cherry kiraz', 'berry', false],
+  ['Vişne', 'Manav', 50, 1.0, 12.2, 0.3, false, 'sour cherry visne', 'berry', false],
+  ['Üzüm', 'Manav', 69, 0.7, 18.1, 0.2, false, 'grapes uzum', 'berry', false],
+  ['Ahududu', 'Manav', 52, 1.2, 11.9, 0.7, false, 'raspberry ahududu', 'berry', false],
+  ['Yaban Mersini', 'Manav', 57, 0.7, 14.5, 0.3, false, 'blueberry yaban mersini', 'berry', false],
+  ['Böğürtlen', 'Manav', 43, 1.4, 9.6, 0.5, false, 'blackberry bogurtlen', 'berry', false],
+  ['Dut', 'Manav', 43, 1.4, 9.8, 0.4, false, 'mulberry dut', 'berry', false],
+  ['Nar', 'Manav', 83, 1.7, 18.7, 1.2, false, 'pomegranate nar', 'berry', false],
 
-  // Sebzeler
-  ['Domates', 'Manav', 18, 0.9, 3.9, 0.2, false, 'tomato domates', 'veg', false],
-  ['Salatalık', 'Manav', 15, 0.7, 3.6, 0.1, false, 'cucumber salatalik hiyar', 'veg', false],
-  ['Soğan', 'Manav', 40, 1.1, 9.3, 0.1, false, 'onion sogan', 'veg', false],
-  ['Sarımsak', 'Manav', 149, 6.4, 33.1, 0.5, false, 'garlic sarimsak', 'veg', false],
-  ['Havuç', 'Manav', 41, 0.9, 9.6, 0.2, false, 'carrot havuc', 'veg', false],
-  ['Sivri Biber', 'Manav', 20, 0.9, 4.6, 0.2, false, 'green pepper biber', 'veg', false],
-  ['Kapya Biber', 'Manav', 31, 1.0, 6.0, 0.3, false, 'red pepper kapya', 'veg', false],
-  ['Patlıcan', 'Manav', 25, 1.0, 5.9, 0.2, false, 'eggplant patlican', 'veg', false],
-  ['Kabak', 'Manav', 17, 1.2, 3.1, 0.3, false, 'zucchini kabak', 'veg', false],
-  ['Ispanak', 'Manav', 23, 2.9, 3.6, 0.4, false, 'spinach ispanak', 'veg', false],
-  ['Pırasa', 'Manav', 61, 1.5, 14.2, 0.3, false, 'leek pirasa', 'veg', false],
-  ['Brokoli', 'Manav', 34, 2.8, 6.6, 0.4, false, 'broccoli brokoli', 'veg', false],
-  ['Karnabahar', 'Manav', 25, 1.9, 5.0, 0.3, false, 'cauliflower karnabahar', 'veg', false],
-  ['Beyaz Lahana', 'Manav', 25, 1.3, 5.8, 0.1, false, 'cabbage lahana', 'veg', false],
-  ['Mor Lahana', 'Manav', 31, 1.4, 7.4, 0.2, false, 'red cabbage mor lahana', 'veg', false],
-  ['Marul', 'Manav', 15, 1.4, 2.9, 0.2, false, 'lettuce marul kivircik', 'veg', false],
-  ['Roka', 'Manav', 25, 2.6, 3.7, 0.7, false, 'arugula roka', 'veg', false],
-  ['Maydanoz', 'Manav', 36, 3.0, 6.3, 0.8, false, 'parsley maydanoz', 'veg', false],
-  ['Dereotu', 'Manav', 43, 3.5, 7.0, 1.1, false, 'dill dereotu', 'veg', false],
-  ['Semizotu', 'Manav', 20, 2.0, 3.4, 0.1, false, 'purslane semizotu', 'veg', false],
-  ['Taze Fasulye', 'Manav', 31, 1.8, 7.0, 0.1, false, 'green beans taze fasulye', 'veg', false],
-  ['Bamya', 'Manav', 33, 1.9, 7.5, 0.2, false, 'okra bamya', 'veg', false],
-  ['Bezelye', 'Manav', 81, 5.4, 14.5, 0.4, false, 'peas bezelye', 'veg', false],
-  ['Mantar', 'Manav', 22, 3.1, 3.3, 0.3, false, 'mushroom mantar', 'veg', false],
-  ['Enginar', 'Manav', 47, 3.3, 10.5, 0.2, false, 'artichoke enginar', 'veg', false],
-  ['Kereviz', 'Manav', 42, 1.5, 9.2, 0.3, false, 'celery kereviz', 'veg', false],
-  ['Turp', 'Manav', 16, 0.7, 3.4, 0.1, false, 'radish turp', 'veg', false],
-  ['Limon', 'Manav', 29, 1.1, 9.3, 0.3, false, 'lemon limon', 'veg', false],
+  // Tane ile yenen meyveler (küçük/orta/büyük adet ve gram)
+  ['Elma', 'Manav', 52, 0.3, 13.8, 0.2, false, 'apple elma', 'piece', false],
+  ['Muz', 'Manav', 89, 1.1, 22.8, 0.3, false, 'banana muz', 'piece', false],
+  ['Portakal', 'Manav', 47, 0.9, 11.8, 0.1, false, 'orange portakal', 'piece', false],
+  ['Mandalina', 'Manav', 53, 0.8, 13.3, 0.3, false, 'tangerine mandalina', 'piece', false],
+  ['Armut', 'Manav', 57, 0.4, 15.2, 0.1, false, 'pear armut', 'piece', false],
+  ['Şeftali', 'Manav', 39, 0.9, 9.5, 0.3, false, 'peach seftali', 'piece', false],
+  ['Kayısı', 'Manav', 48, 1.4, 11.1, 0.4, false, 'apricot kayisi', 'piece', false],
+  ['İncir', 'Manav', 74, 0.8, 19.2, 0.3, false, 'fig incir', 'piece', false],
+  ['Hurma', 'Manav', 277, 1.8, 75.0, 0.2, false, 'dates hurma', 'piece', false],
+  ['Kivi', 'Manav', 61, 1.1, 14.7, 0.5, false, 'kiwi kivi', 'piece', false],
+  ['Limon', 'Manav', 29, 1.1, 9.3, 0.3, false, 'lemon limon', 'piece', false],
+  ['Avokado', 'Manav', 160, 2.0, 8.5, 14.7, false, 'avocado avokado', 'piece', false],
+  ['Greyfurt', 'Manav', 42, 0.8, 10.7, 0.1, false, 'grapefruit greyfurt', 'piece', false],
+  ['Ayva', 'Manav', 57, 0.4, 15.3, 0.1, false, 'quince ayva', 'piece', false],
+  ['Erik', 'Manav', 46, 0.7, 11.4, 0.3, false, 'plum erik', 'piece', false],
+  ['Kuru Kayısı', 'Kuruyemişçi', 241, 3.4, 62.6, 0.5, false, 'dried apricot kuru kayisi', 'piece', false],
+  ['Kuru İncir', 'Kuruyemişçi', 249, 3.3, 63.9, 0.9, false, 'dried fig kuru incir', 'piece', false],
+  ['Karpuz', 'Manav', 30, 0.6, 7.6, 0.2, false, 'watermelon karpuz', 'dish', false],
+  ['Kavun', 'Manav', 34, 0.8, 8.2, 0.2, false, 'melon kavun', 'dish', false],
+  ['Ananas', 'Manav', 50, 0.5, 13.1, 0.1, false, 'pineapple ananas', 'dish', false],
+
+  // Tane ile yenen sebzeler (küçük/orta/büyük adet ve gram)
+  ['Domates', 'Manav', 18, 0.9, 3.9, 0.2, false, 'tomato domates', 'piece', false],
+  ['Salatalık', 'Manav', 15, 0.7, 3.6, 0.1, false, 'cucumber salatalik hiyar', 'piece', false],
+  ['Soğan', 'Manav', 40, 1.1, 9.3, 0.1, false, 'onion sogan', 'piece', false],
+  ['Sarımsak', 'Manav', 149, 6.4, 33.1, 0.5, false, 'garlic sarimsak', 'piece', false],
+  ['Havuç', 'Manav', 41, 0.9, 9.6, 0.2, false, 'carrot havuc', 'piece', false],
+  ['Sivri Biber', 'Manav', 20, 0.9, 4.6, 0.2, false, 'green pepper biber', 'piece', false],
+  ['Kapya Biber', 'Manav', 31, 1.0, 6.0, 0.3, false, 'red pepper kapya', 'piece', false],
+  ['Patlıcan', 'Manav', 25, 1.0, 5.9, 0.2, false, 'eggplant patlican', 'piece', false],
+  ['Kabak', 'Manav', 17, 1.2, 3.1, 0.3, false, 'zucchini kabak', 'piece', false],
+  ['Enginar', 'Manav', 47, 3.3, 10.5, 0.2, false, 'artichoke enginar', 'piece', false],
+  ['Turp', 'Manav', 16, 0.7, 3.4, 0.1, false, 'radish turp', 'piece', false],
+
+  // Yapraklı sebzeler (kase, gram)
+  ['Ispanak', 'Manav', 23, 2.9, 3.6, 0.4, false, 'spinach ispanak', 'leafy', false],
+  ['Marul', 'Manav', 15, 1.4, 2.9, 0.2, false, 'lettuce marul kivircik', 'leafy', false],
+  ['Roka', 'Manav', 25, 2.6, 3.7, 0.7, false, 'arugula roka', 'leafy', false],
+  ['Maydanoz', 'Manav', 36, 3.0, 6.3, 0.8, false, 'parsley maydanoz', 'leafy', false],
+  ['Dereotu', 'Manav', 43, 3.5, 7.0, 1.1, false, 'dill dereotu', 'leafy', false],
+  ['Semizotu', 'Manav', 20, 2.0, 3.4, 0.1, false, 'purslane semizotu', 'leafy', false],
+  ['Taze Nane', 'Manav', 44, 3.3, 8.4, 0.7, false, 'mint nane', 'leafy', false],
+  ['Pazı', 'Manav', 19, 1.8, 3.7, 0.2, false, 'chard pazi', 'leafy', false],
+  ['Kereviz Sapı', 'Manav', 16, 0.7, 3.0, 0.2, false, 'celery kereviz', 'leafy', false],
+
+  // Diğer sebzeler (kase / adet / gram)
+  ['Pırasa', 'Manav', 61, 1.5, 14.2, 0.3, false, 'leek pirasa', 'piece', false],
+  ['Brokoli', 'Manav', 34, 2.8, 6.6, 0.4, false, 'broccoli brokoli', 'leafy', false],
+  ['Karnabahar', 'Manav', 25, 1.9, 5.0, 0.3, false, 'cauliflower karnabahar', 'leafy', false],
+  ['Beyaz Lahana', 'Manav', 25, 1.3, 5.8, 0.1, false, 'cabbage lahana', 'leafy', false],
+  ['Mor Lahana', 'Manav', 31, 1.4, 7.4, 0.2, false, 'red cabbage mor lahana', 'leafy', false],
+  ['Taze Fasulye', 'Manav', 31, 1.8, 7.0, 0.1, false, 'green beans taze fasulye', 'leafy', false],
+  ['Bamya', 'Manav', 33, 1.9, 7.5, 0.2, false, 'okra bamya', 'leafy', false],
+  ['Bezelye', 'Manav', 81, 5.4, 14.5, 0.4, false, 'peas bezelye', 'berry', false],
+  ['Mantar', 'Manav', 22, 3.1, 3.3, 0.3, false, 'mushroom mantar', 'berry', false],
+  ['Kereviz', 'Manav', 42, 1.5, 9.2, 0.3, false, 'celeriac kereviz', 'piece', false],
 
   // Süt, Peynir, Kahvaltılık
   ['Yumurta', 'Market', 143, 12.6, 0.7, 9.5, false, 'egg yumurta', 'piece', false],
@@ -179,6 +193,10 @@ export const TURKISH_OFFLINE_FOODS: OfflineFoodItem[] = RAW_ENTRIES.map(
   })
 );
 
+const CATALOG_HINT_MAP = new Map<string, string>(
+  TURKISH_OFFLINE_FOODS.map((item) => [normalizeSearchText(item.name), item.categoryHint || ''])
+);
+
 export function normalizeSearchText(s: string): string {
   return (s || '')
     .toLowerCase()
@@ -201,7 +219,30 @@ export function cleanFoodName(raw: string): string {
     .trim();
 }
 
-// TEK ÖLÇÜ FONKSİYONU: AI yalnızca categoryHint ve pieceGrams önerebilir, listeyi burası üretir
+function inferPieceGrams(name: string): number {
+  if (name.includes('yumurta')) return 60;
+  if (name.includes('simit')) return 90;
+  if (name.includes('muz')) return 120;
+  if (name.includes('elma') || name.includes('armut') || name.includes('seftali') || name.includes('portakal')) return 150;
+  if (name.includes('mandalina')) return 85;
+  if (name.includes('domates')) return 130;
+  if (name.includes('salatalik') || name.includes('hiyar')) return 120;
+  if (name.includes('sogan') || name.includes('patlican') || name.includes('kabak')) return 160;
+  if (name.includes('havuc') || name.includes('biber') || name.includes('kapya')) return 90;
+  if (name.includes('incir')) return 55;
+  if (name.includes('kayisi')) return 35;
+  if (name.includes('hurma')) return 12;
+  if (name.includes('kivi')) return 75;
+  if (name.includes('limon')) return 65;
+  if (name.includes('avokado')) return 170;
+  if (name.includes('sarimsak')) return 5;
+  if (name.includes('zeytin')) return 4;
+  if (name.includes('ceviz')) return 5;
+  if (name.includes('badem') || name.includes('findik') || name.includes('fistik')) return 1.5;
+  return 100;
+}
+
+// TEK ÖLÇÜ FONKSİYONU
 export function resolveFoodPortions(params: {
   name: string;
   categoryHint?: string;
@@ -209,8 +250,9 @@ export function resolveFoodPortions(params: {
   servingGrams?: number;
   isLiquid?: boolean;
 }): { isLiquid: boolean; units: PortionUnit[] } {
-  const n = normalizeSearchText(cleanFoodName(params.name));
-  const hint = params.categoryHint || '';
+  const cleaned = cleanFoodName(params.name);
+  const n = normalizeSearchText(cleaned);
+  const hint = params.categoryHint || CATALOG_HINT_MAP.get(n) || '';
 
   if (n.includes('pure') || hint === 'potato_mash') {
     return {
@@ -244,12 +286,60 @@ export function resolveFoodPortions(params: {
       ]
     };
   }
-  if (n.includes('cilek') || hint === 'strawberry') {
+  if (
+    hint === 'strawberry' ||
+    hint === 'berry' ||
+    n.includes('cilek') ||
+    n.includes('kiraz') ||
+    n.includes('visne') ||
+    n.includes('uzum') ||
+    n.includes('ahududu') ||
+    n.includes('yaban mersini') ||
+    n.includes('bogurtlen') ||
+    n.includes('dut') ||
+    n.includes('nar')
+  ) {
+    const piece = params.pieceGrams || (n.includes('cilek') ? 12 : n.includes('kiraz') || n.includes('visne') ? 7 : 5);
     return {
       isLiquid: false,
       units: [
-        { name: 'adet', gramsOrMl: params.pieceGrams || 12 },
+        { name: 'adet', gramsOrMl: piece },
         { name: 'kase', gramsOrMl: 150 },
+        { name: 'gram', gramsOrMl: 1 }
+      ]
+    };
+  }
+  if (
+    hint === 'leafy' ||
+    n.includes('marul') ||
+    n.includes('ispanak') ||
+    n.includes('roka') ||
+    n.includes('maydanoz') ||
+    n.includes('dereotu') ||
+    n.includes('semizotu') ||
+    n.includes('pazi') ||
+    n.includes('brokoli') ||
+    n.includes('karnabahar') ||
+    n.includes('lahana') ||
+    n.includes('taze fasulye') ||
+    n.includes('bamya')
+  ) {
+    return {
+      isLiquid: false,
+      units: [
+        { name: 'kase', gramsOrMl: params.servingGrams || 120 },
+        { name: 'gram', gramsOrMl: 1 }
+      ]
+    };
+  }
+  if (hint === 'piece' || (hint !== 'dish' && inferPieceGrams(n) !== 100 && !n.includes('zeytin') && !n.includes('ceviz'))) {
+    const mid = params.pieceGrams || inferPieceGrams(n);
+    return {
+      isLiquid: false,
+      units: [
+        { name: 'küçük adet', gramsOrMl: Math.max(1, Math.round(mid * 0.7)) },
+        { name: 'orta adet', gramsOrMl: Math.max(1, Math.round(mid)) },
+        { name: 'büyük adet', gramsOrMl: Math.max(1, Math.round(mid * 1.35)) },
         { name: 'gram', gramsOrMl: 1 }
       ]
     };
@@ -312,10 +402,11 @@ export function resolveFoodPortions(params: {
     };
   }
   if (hint === 'nuts' || n.includes('ceviz') || n.includes('badem') || n.includes('findik') || n.includes('zeytin')) {
+    const piece = params.pieceGrams || inferPieceGrams(n);
     return {
       isLiquid: false,
       units: [
-        { name: 'adet', gramsOrMl: params.pieceGrams || 5 },
+        { name: 'adet', gramsOrMl: piece },
         { name: 'avuç', gramsOrMl: 30 },
         { name: 'gram', gramsOrMl: 1 }
       ]
@@ -327,18 +418,6 @@ export function resolveFoodPortions(params: {
       units: [
         { name: 'porsiyon', gramsOrMl: params.servingGrams || 180 },
         { name: 'parça', gramsOrMl: 120 },
-        { name: 'gram', gramsOrMl: 1 }
-      ]
-    };
-  }
-  if (hint === 'piece' || n.includes('simit') || n.includes('yumurta') || n.includes('muz') || n.includes('elma')) {
-    const g = params.pieceGrams || 90;
-    return {
-      isLiquid: false,
-      units: [
-        { name: 'küçük adet', gramsOrMl: Math.round(g * 0.75) },
-        { name: 'adet', gramsOrMl: g },
-        { name: 'büyük adet', gramsOrMl: Math.round(g * 1.3) },
         { name: 'gram', gramsOrMl: 1 }
       ]
     };
@@ -355,10 +434,31 @@ export function resolveFoodPortions(params: {
   };
 }
 
+function migrateCachedItem(item: OfflineFoodItem): OfflineFoodItem {
+  const cName = cleanFoodName(item.name);
+  const hint = item.categoryHint || CATALOG_HINT_MAP.get(normalizeSearchText(cName)) || undefined;
+  const portion = resolveFoodPortions({
+    name: cName,
+    categoryHint: hint,
+    servingGrams: item.servingSizeGrams || 100,
+    isLiquid: item.isLiquid
+  });
+  return {
+    ...item,
+    name: cName,
+    categoryHint: hint,
+    isLiquid: portion.isLiquid
+  };
+}
+
 export function loadCachedFoods(): OfflineFoodItem[] {
   try {
     const raw = localStorage.getItem(CACHE_KEY);
-    return raw ? JSON.parse(raw) : [];
+    if (!raw) return [];
+    const parsed: OfflineFoodItem[] = JSON.parse(raw);
+    const migrated = parsed.map(migrateCachedItem);
+    localStorage.setItem(CACHE_KEY, JSON.stringify(migrated));
+    return migrated;
   } catch {
     return [];
   }
@@ -369,8 +469,9 @@ export function saveFoodsToCache(items: OfflineFoodItem[]) {
     const existing = loadCachedFoods();
     const map = new Map<string, OfflineFoodItem>();
     for (const x of [...existing, ...items]) {
-      const key = normalizeSearchText(cleanFoodName(x.name));
-      if (key) map.set(key, { ...x, name: cleanFoodName(x.name) });
+      const migrated = migrateCachedItem(x);
+      const key = normalizeSearchText(migrated.name);
+      if (key) map.set(key, migrated);
     }
     localStorage.setItem(CACHE_KEY, JSON.stringify(Array.from(map.values()).slice(-500)));
   } catch {
@@ -383,8 +484,9 @@ export function searchOfflineFoods(query: string): OfflineFoodItem[] {
   const all = [...loadCachedFoods(), ...TURKISH_OFFLINE_FOODS];
   const dedup = new Map<string, OfflineFoodItem>();
   for (const item of all) {
-    const k = normalizeSearchText(cleanFoodName(item.name));
-    if (!dedup.has(k)) dedup.set(k, item);
+    const migrated = migrateCachedItem(item);
+    const k = normalizeSearchText(migrated.name);
+    if (!dedup.has(k)) dedup.set(k, migrated);
   }
   const pool = Array.from(dedup.values());
   if (!q) return pool;
