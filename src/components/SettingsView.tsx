@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import { Lock, Download, Upload, UserCheck, Check, Sparkles, Loader2, StopCircle } from 'lucide-react';
+import { Lock, UserCheck, Check, Sparkles, Loader2, StopCircle } from 'lucide-react';
 import { UserProfile, ActivityLevel } from '../types';
 import { dbService } from '../services/db';
 import {
@@ -22,10 +22,9 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
     macroRatios: { ...profile.macroRatios }
   });
 
-  // Serbest gram girişi (38'de kilitlenme yok!)
-  const [proteinG, setProteinG] = useState<number>(initialStats.proteinGrams);
-  const [carbsG, setCarbsG] = useState<number>(initialStats.carbsGrams);
-  const [fatG, setFatG] = useState<number>(initialStats.fatGrams);
+  const [proteinG, setProteinG] = useState<number>(initialStats.proteinGrams || 0);
+  const [carbsG, setCarbsG] = useState<number>(initialStats.carbsGrams || 0);
+  const [fatG, setFatG] = useState<number>(initialStats.fatGrams || 0);
   const [autoKcalFromMacros, setAutoKcalFromMacros] = useState<boolean>(true);
 
   const [password, setPassword] = useState(getStoredPassword());
@@ -76,9 +75,9 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
         aiTdeeEstimate: estimate,
         customCalorieTarget: estimate.estimatedTdeeKcal
       }));
-      setMsg(`AI Tahmini: ${estimate.estimatedTdeeKcal} kcal/gün`);
+      setMsg(`Tahmini Harcama: ${estimate.estimatedTdeeKcal} kcal/gün`);
     } catch (err: any) {
-      setMsg(err?.message || 'AI TDEE durduruldu.');
+      setMsg(err?.message || 'Durduruldu.');
     } finally {
       setAiLoading(false);
     }
@@ -89,37 +88,12 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
     setStoredPassword(password);
     const finalProfile: UserProfile = {
       ...form,
-      customCalorieTarget: autoKcalFromMacros
-        ? calculatedMacrosKcal
-        : form.customCalorieTarget
+      customCalorieTarget: autoKcalFromMacros ? calculatedMacrosKcal : form.customCalorieTarget
     };
     await dbService.saveProfile(finalProfile);
     onUpdated();
     setMsg('Ayarlar kaydedildi.');
     setTimeout(() => setMsg(''), 3000);
-  }
-
-  async function handleExport() {
-    const json = await dbService.exportBackup();
-    const blob = new Blob([json], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `makrotakip-yedek-${new Date().toISOString().slice(0, 10)}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
-  async function handleImport(e: React.ChangeEvent<HTMLInputElement>) {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    try {
-      await dbService.importBackup(await file.text());
-      onUpdated();
-      setMsg('Yedek geri yüklendi.');
-    } catch (err: any) {
-      setMsg('Hata: ' + err.message);
-    }
   }
 
   return (
@@ -146,10 +120,10 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
       <form onSubmit={(e) => void handleSave(e)} className="bg-card border border-border rounded-2xl p-4 space-y-3">
         <div className="flex justify-between items-center">
           <h3 className="font-bold text-sm text-white flex items-center gap-2">
-            <UserCheck className="w-4 h-4 text-accent" /> Vücut, TDEE & Makrolar
+            <UserCheck className="w-4 h-4 text-accent" /> Kişisel Bilgiler & Makrolar
           </h3>
           <span className="text-xs bg-zinc-900 px-2.5 py-1 rounded-lg text-accent font-bold">
-            Bazal+Aktivite: {tdee} kcal
+            {tdee > 0 ? `${tdee} kcal` : 'Girilmedi'}
           </span>
         </div>
 
@@ -169,8 +143,9 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
             <label className="text-zinc-400 block mb-1">Yaş</label>
             <input
               type="number"
-              value={form.age}
-              onChange={(e) => setForm({ ...form, age: Number(e.target.value) })}
+              placeholder="Giriniz"
+              value={form.age || ''}
+              onChange={(e) => setForm({ ...form, age: Number(e.target.value) || 0 })}
               className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2.5 text-white"
             />
           </div>
@@ -178,8 +153,9 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
             <label className="text-zinc-400 block mb-1">Boy (cm)</label>
             <input
               type="number"
-              value={form.heightCm}
-              onChange={(e) => setForm({ ...form, heightCm: Number(e.target.value) })}
+              placeholder="Giriniz"
+              value={form.heightCm || ''}
+              onChange={(e) => setForm({ ...form, heightCm: Number(e.target.value) || 0 })}
               className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2.5 text-white"
             />
           </div>
@@ -188,8 +164,9 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
             <input
               type="number"
               step="0.1"
-              value={form.weightKg}
-              onChange={(e) => setForm({ ...form, weightKg: Number(e.target.value) })}
+              placeholder="Giriniz"
+              value={form.weightKg || ''}
+              onChange={(e) => setForm({ ...form, weightKg: Number(e.target.value) || 0 })}
               className="w-full bg-zinc-900 border border-zinc-800 rounded-xl px-3 py-2.5 text-white"
             />
           </div>
@@ -210,13 +187,12 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
           </select>
         </div>
 
-        {/* AI TDEE */}
         <div className="bg-zinc-900/80 border border-zinc-800 rounded-xl p-3 space-y-2 text-xs">
           <input
             type="text"
             value={aiNotes}
             onChange={(e) => setAiNotes(e.target.value)}
-            placeholder="AI TDEE notu (opsiyonel)"
+            placeholder="Hedef / antrenman notu"
             className="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-2.5 py-2 text-white"
           />
           <div className="flex gap-2">
@@ -227,7 +203,7 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
               className="flex-1 py-2 bg-zinc-800 text-accent font-semibold rounded-lg flex items-center justify-center gap-1.5"
             >
               {aiLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Sparkles className="w-3.5 h-3.5" />}
-              AI ile Harcamamı Bul
+              Harcamayı Hesapla
             </button>
             {aiLoading && (
               <button
@@ -244,7 +220,6 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
           </div>
         </div>
 
-        {/* Serbest Makro Gram Girişi */}
         <div className="bg-zinc-900/80 border border-zinc-800 rounded-xl p-3 space-y-2.5 text-xs">
           <div className="flex items-center justify-between">
             <span className="font-semibold text-white">Makro Hedefleri (Gram)</span>
@@ -255,7 +230,7 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
                 onChange={(e) => setAutoKcalFromMacros(e.target.checked)}
                 className="accent-emerald-400"
               />
-              Kcal makrolardan hesaplasın
+              Otomatik Kcal
             </label>
           </div>
 
@@ -301,18 +276,13 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
               />
             </div>
             <div>
-              <label className="text-[10px] text-zinc-400 block mb-1">
-                Kalori Hedefi ({autoKcalFromMacros ? 'Otomatik' : 'Özel'})
-              </label>
+              <label className="text-[10px] text-zinc-400 block mb-1">Kalori Hedefi</label>
               <input
                 type="number"
                 disabled={autoKcalFromMacros}
                 value={autoKcalFromMacros ? calculatedMacrosKcal : form.customCalorieTarget || ''}
                 onChange={(e) =>
-                  setForm({
-                    ...form,
-                    customCalorieTarget: e.target.value ? Number(e.target.value) : undefined
-                  })
+                  setForm({ ...form, customCalorieTarget: e.target.value ? Number(e.target.value) : undefined })
                 }
                 className="w-full bg-zinc-950 border border-zinc-700 rounded-lg px-2.5 py-2 text-white disabled:opacity-70"
               />
@@ -320,30 +290,10 @@ export const SettingsView: React.FC<Props> = ({ profile, tdee, onUpdated }) => {
           </div>
         </div>
 
-        <button
-          type="submit"
-          className="w-full py-3 bg-accent text-black font-bold rounded-xl text-sm flex items-center justify-center gap-2"
-        >
+        <button type="submit" className="w-full py-3 bg-accent text-black font-bold rounded-xl text-sm flex items-center justify-center gap-2">
           <Check className="w-4 h-4" /> Kaydet
         </button>
       </form>
-
-      <div className="bg-card border border-border rounded-2xl p-4 space-y-3">
-        <h3 className="font-bold text-sm text-white">Veri Yedekleme (JSON)</h3>
-        <div className="grid grid-cols-2 gap-2">
-          <button
-            type="button"
-            onClick={() => void handleExport()}
-            className="py-2.5 bg-zinc-800 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5"
-          >
-            <Download className="w-4 h-4 text-accent" /> Yedek İndir
-          </button>
-          <label className="py-2.5 bg-zinc-800 text-white rounded-xl text-xs font-semibold flex items-center justify-center gap-1.5 cursor-pointer">
-            <Upload className="w-4 h-4 text-blue-400" /> Yedek Yükle
-            <input type="file" accept="application/json" onChange={(e) => void handleImport(e)} className="hidden" />
-          </label>
-        </div>
-      </div>
     </div>
   );
 };
