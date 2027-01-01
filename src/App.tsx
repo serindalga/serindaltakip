@@ -23,7 +23,13 @@ import {
 import { UserProfile, FoodLogEntry, LiquidLogEntry, WorkoutEntry, MealType } from './types';
 import { dbService, DEFAULT_PROFILE } from './services/db';
 import { calculateTdeeStats } from './services/apiClient';
-import { FoodLogger, BasketItem, buildBasketItemFromRaw, computeBasketItem } from './components/FoodLogger';
+import {
+  FoodLogger,
+  BasketItem,
+  buildBasketItemFromRaw,
+  computeBasketItem,
+  lookupDrinkPer100Ml
+} from './components/FoodLogger';
 import { WorkoutLogger } from './components/WorkoutLogger';
 import { ProgressView } from './components/ProgressView';
 import { SettingsView } from './components/SettingsView';
@@ -122,8 +128,7 @@ interface AggregatedDrinkRow {
   totalFat: number;
   lastTimestamp: number;
   sourceIds: string[];
-  isFoodLog: boolean;
-  sample: LiquidLogEntry | FoodLogEntry;
+  sample: LiquidLogEntry;
 }
 
 const DRINK_EDIT_UNITS = [
@@ -279,13 +284,13 @@ const SwipeableFoodRow: React.FC<{
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0 text-[11px]">
-          <button type="button" onClick={onEdit} className="px-2 py-1 bg-zinc-900 text-zinc-200 rounded-xl">
+          <button type="button" onClick={onEdit} className="px-2 py-1 bg-zinc-800 text-emerald-300 font-semibold rounded-xl">
             Düzenle
           </button>
           <button
             type="button"
             onClick={onMove}
-            className="px-2 py-1 bg-zinc-900 text-emerald-300 rounded-xl flex items-center gap-0.5"
+            className="px-2 py-1 bg-zinc-900 text-zinc-200 rounded-xl flex items-center gap-0.5"
           >
             <ArrowRightLeft className="w-3 h-3" /> Taşı
           </button>
@@ -335,6 +340,7 @@ export default function App() {
     name: string;
     unitName: string;
     count: number;
+    customMl: string;
     per100ml: { kcal: number; protein: number; carbs: number; fat: number };
   } | null>(null);
 
@@ -395,31 +401,54 @@ export default function App() {
       for (const df of migratedDrinks) {
         const cleanName = (df.name || 'İçecek').split(' — ')[0].trim() || 'İçecek';
         const isWater = cleanName.toLowerCase() === 'su';
+        const vol = df.volumeMl || df.grams || 200;
+        const p100 = lookupDrinkPer100Ml(cleanName);
+        const calcKcal =
+          df.kcal && df.kcal > 0 ? df.kcal : isWater ? 0 : Math.round(((p100?.kcal || 0) * vol) / 100);
         await dbService.addLiquidLog({
           id: `mig_${df.id}`,
           date: df.date,
           type: isWater ? 'water' : 'other',
           name: cleanName,
-          volumeMl: df.volumeMl || df.grams || 200,
-          kcal: df.kcal || 0,
-          protein: df.protein || 0,
-          carbs: df.carbs || 0,
-          fat: df.fat || 0,
+          volumeMl: vol,
+          kcal: calcKcal,
+          protein: df.protein || Number((((p100?.protein || 0) * vol) / 100).toFixed(1)),
+          carbs: df.carbs || Number((((p100?.carbs || 0) * vol) / 100).toFixed(1)),
+          fat: df.fat || Number((((p100?.fat || 0) * vol) / 100).toFixed(1)),
           timestamp: df.timestamp || Date.now()
         });
         await dbService.deleteFoodLog(df.id);
       }
-      const [refreshedFoods, refreshedLiquids] = await Promise.all([
-        dbService.getFoodLogsByDate(selectedDate),
-        dbService.getLiquidLogsByDate(selectedDate)
-      ]);
-      setFoodLogs(refreshedFoods || []);
-      setLiquidLogs(refreshedLiquids || []);
-    } else {
-      setFoodLogs(rawFoods);
-      setLiquidLogs(liquids || []);
     }
 
+    const currentLiquids: LiquidLogEntry[] = await dbService.getLiquidLogsByDate(selectedDate);
+    let repairedAny = false;
+    for (const l of currentLiquids) {
+      const isWater = l.type === 'water' || (l.name || '').trim().toLowerCase() === 'su';
+      if (!isWater && (l.kcal || 0) === 0 && (l.volumeMl || 0) > 0) {
+        const p100 = lookupDrinkPer100Ml(l.name);
+        if (p100 && p100.kcal > 0) {
+          repairedAny = true;
+          const r = l.volumeMl / 100;
+          await dbService.deleteLiquidLog(l.id);
+          await dbService.addLiquidLog({
+            ...l,
+            kcal: Math.round(p100.kcal * r),
+            protein: Number((p100.protein * r).toFixed(1)),
+            carbs: Number((p100.carbs * r).toFixed(1)),
+            fat: Number((p100.fat * r).toFixed(1))
+          });
+        }
+      }
+    }
+
+    const [finalFoods, finalLiquids] = await Promise.all([
+      dbService.getFoodLogsByDate(selectedDate),
+      repairedAny ? dbService.getLiquidLogsByDate(selectedDate) : Promise.resolve(currentLiquids)
+    ]);
+
+    setFoodLogs(finalFoods || []);
+    setLiquidLogs(finalLiquids || []);
     setProfile(prof);
     setWorkouts(wouts || []);
     setAllFoodLogs(allFoods || []);
@@ -619,7 +648,6 @@ export default function App() {
           totalFat: Number((l.fat || 0).toFixed(1)),
           lastTimestamp: l.timestamp,
           sourceIds: [l.id],
-          isFoodLog: false,
           sample: l
         });
       }
@@ -633,18 +661,24 @@ export default function App() {
 
   function openDrinkEditor(row: AggregatedDrinkRow) {
     const vol = Math.max(1, row.totalVolumeMl || 200);
-    const ratio = 100 / vol;
+    const catalog100 = row.isWater ? { kcal: 0, protein: 0, carbs: 0, fat: 0 } : lookupDrinkPer100Ml(row.name);
+    const per100ml =
+      row.totalKcal > 0
+        ? {
+            kcal: (row.totalKcal / vol) * 100,
+            protein: (row.totalProtein / vol) * 100,
+            carbs: (row.totalCarbs / vol) * 100,
+            fat: (row.totalFat / vol) * 100
+          }
+        : catalog100 || { kcal: 0, protein: 0, carbs: 0, fat: 0 };
+
     setEditingDrinkModal({
       row,
       name: row.name,
       unitName: row.isWater ? 'ml' : 'su bardağı',
-      count: row.isWater ? vol : 1,
-      per100ml: {
-        kcal: row.totalKcal * ratio,
-        protein: row.totalProtein * ratio,
-        carbs: row.totalCarbs * ratio,
-        fat: row.totalFat * ratio
-      }
+      count: row.isWater ? vol : Math.max(1, Math.round((vol / 200) * 10) / 10),
+      customMl: String(vol),
+      per100ml
     });
   }
 
@@ -1083,7 +1117,7 @@ export default function App() {
                           <button
                             type="button"
                             onClick={() => openDrinkEditor(liq)}
-                            className="px-2 py-1 bg-zinc-900 text-zinc-200 rounded-lg text-[11px]"
+                            className="px-2 py-1 bg-zinc-800 text-sky-300 font-semibold rounded-lg text-[11px]"
                           >
                             Düzenle
                           </button>
@@ -1259,7 +1293,10 @@ export default function App() {
 
       {editingDrinkModal && (() => {
         const unitObj = DRINK_EDIT_UNITS.find((u) => u.name === editingDrinkModal.unitName) || DRINK_EDIT_UNITS[3];
-        const totalMl = Math.max(1, Math.round(editingDrinkModal.count * unitObj.ml));
+        const totalMl =
+          editingDrinkModal.unitName === 'ml'
+            ? Math.max(1, Number(editingDrinkModal.customMl) || 1)
+            : Math.max(1, Math.round(editingDrinkModal.count * unitObj.ml));
         const ratio = totalMl / 100;
         const calcKcal = Math.round(editingDrinkModal.per100ml.kcal * ratio);
         const calcPro = Number((editingDrinkModal.per100ml.protein * ratio).toFixed(1));
@@ -1287,9 +1324,17 @@ export default function App() {
                   <button
                     key={u.name}
                     type="button"
-                    onClick={() => setEditingDrinkModal({ ...editingDrinkModal, unitName: u.name })}
+                    onClick={() =>
+                      setEditingDrinkModal({
+                        ...editingDrinkModal,
+                        unitName: u.name,
+                        customMl: String(totalMl)
+                      })
+                    }
                     className={`px-2.5 py-1.5 rounded-full font-semibold ${
-                      editingDrinkModal.unitName === u.name ? 'bg-sky-400 text-slate-950' : 'bg-zinc-950 text-zinc-300 border border-zinc-800'
+                      editingDrinkModal.unitName === u.name
+                        ? 'bg-sky-400 text-slate-950'
+                        : 'bg-zinc-950 text-zinc-300 border border-zinc-800'
                     }`}
                   >
                     {u.name}
@@ -1297,23 +1342,40 @@ export default function App() {
                 ))}
               </div>
 
-              <div>
-                <label className="text-zinc-400 block mb-1">
-                  {editingDrinkModal.unitName === 'ml' ? 'Miktar (ml)' : 'Adet'}
-                </label>
-                <input
-                  type="number"
-                  min="1"
-                  value={editingDrinkModal.count}
-                  onChange={(e) =>
-                    setEditingDrinkModal({ ...editingDrinkModal, count: Math.max(1, Number(e.target.value) || 1) })
-                  }
-                  className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-white font-bold"
-                />
-              </div>
+              {editingDrinkModal.unitName === 'ml' ? (
+                <div>
+                  <label className="text-zinc-400 block mb-1">Özel Miktar (ml)</label>
+                  <input
+                    type="number"
+                    min="1"
+                    value={editingDrinkModal.customMl}
+                    onChange={(e) => setEditingDrinkModal({ ...editingDrinkModal, customMl: e.target.value })}
+                    className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-white font-bold"
+                  />
+                </div>
+              ) : (
+                <div>
+                  <label className="text-zinc-400 block mb-1">Adet</label>
+                  <input
+                    type="number"
+                    min="0.5"
+                    step="0.5"
+                    value={editingDrinkModal.count}
+                    onChange={(e) =>
+                      setEditingDrinkModal({
+                        ...editingDrinkModal,
+                        count: Math.max(0.5, Number(e.target.value) || 1)
+                      })
+                    }
+                    className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-white font-bold"
+                  />
+                </div>
+              )}
 
               <div className="bg-zinc-950 rounded-xl p-2.5 flex justify-between text-sky-300 font-bold">
-                <span>{totalMl} ml • {calcKcal} kcal</span>
+                <span>
+                  {totalMl} ml • {calcKcal} kcal
+                </span>
                 <span>
                   P:{calcPro}g K:{calcCarb}g Y:{calcFat}g
                 </span>
