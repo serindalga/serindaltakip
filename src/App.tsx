@@ -85,24 +85,36 @@ function isSnackMeal(mealName: string): boolean {
   );
 }
 
-function isDrinkLog(item: FoodLogEntry): boolean {
-  if (item.isLiquid) return true;
+function isStandaloneDrinkLog(item: FoodLogEntry): boolean {
   const n = (item.name || '').toLowerCase();
+  if (n.includes('protein tozu') || n.includes('whey') || n.includes('high pro') || n.includes('yulaf')) {
+    return false;
+  }
+  if (item.isLiquid) return true;
   return (
+    n.startsWith('su —') ||
+    n.startsWith('su ') ||
     n.includes('limonata') ||
     n.includes('kola') ||
     n.includes('ayran') ||
     n.includes('kefir') ||
-    n.includes('kahve') ||
-    n.includes('çay') ||
-    n.includes('cay') ||
-    n.includes('soda') ||
+    n.includes('türk kahvesi') ||
+    n.includes('turk kahvesi') ||
+    n.includes('filtre kahve') ||
+    n.includes('americano') ||
+    n.includes('latte') ||
+    n.includes('siyah çay') ||
+    n.includes('siyah cay') ||
+    n.includes('yeşil çay') ||
+    n.includes('yesil cay') ||
+    n.includes('bitki çayı') ||
     n.includes('maden suyu') ||
     n.includes('şalgam') ||
     n.includes('salgam') ||
-    n.includes('su —') ||
-    n.includes('süt') ||
-    n.includes('sut')
+    n.includes('portakal suyu') ||
+    n.includes('meyve suyu') ||
+    n.startsWith('süt —') ||
+    n.startsWith('sut —')
   );
 }
 
@@ -337,7 +349,6 @@ export default function App() {
     mealName: MealType;
     initialMode?: 'search' | 'drinks' | 'quick';
     isSnackFlow?: boolean;
-    templateId?: string;
   } | null>(null);
   const [editingEntry, setEditingEntry] = useState<{ entry: FoodLogEntry; draft: BasketItem; manual: boolean } | null>(
     null
@@ -403,10 +414,30 @@ export default function App() {
       dbAny.getBodyMetrics ? dbAny.getBodyMetrics() : Promise.resolve([])
     ]);
 
+    // 1. Yinelenmiş migrasyon kayıtlarını temizle (yenilemede tekrar eklenmeyi durdurur)
+    const currentLiquidsRaw: LiquidLogEntry[] = liquids || [];
+    const seenMigIds = new Set<string>();
+    const dedupedLiquids: LiquidLogEntry[] = [];
+    for (const l of currentLiquidsRaw) {
+      if (l.id.startsWith('mig_')) {
+        if (seenMigIds.has(l.id)) {
+          await dbService.deleteLiquidLog(l.id);
+          continue;
+        }
+        seenMigIds.add(l.id);
+      }
+      dedupedLiquids.push(l);
+    }
+
+    // 2. Yanlışlıkla yemek/atıştırmalık bölümüne düşen içecekleri kayıpsız sıvı listesine taşı
     const rawFoods: FoodLogEntry[] = foods || [];
-    const migratedDrinks = rawFoods.filter((f) => isDrinkLog(f));
-    if (migratedDrinks.length > 0) {
-      for (const df of migratedDrinks) {
+    const migratedDrinks = rawFoods.filter((f) => isStandaloneDrinkLog(f));
+    let didMigrate = false;
+    for (const df of migratedDrinks) {
+      didMigrate = true;
+      const migId = `mig_${df.id}`;
+      const alreadyExists = dedupedLiquids.some((l) => l.id === migId);
+      if (!alreadyExists) {
         const cleanName = (df.name || 'İçecek').split(' — ')[0].trim() || 'İçecek';
         const isWater = cleanName.toLowerCase() === 'su';
         const vol = df.volumeMl || df.grams || 200;
@@ -414,7 +445,7 @@ export default function App() {
         const calcKcal =
           df.kcal && df.kcal > 0 ? df.kcal : isWater ? 0 : Math.round(((p100?.kcal || 0) * vol) / 100);
         await dbService.addLiquidLog({
-          id: `mig_${df.id}`,
+          id: migId,
           date: df.date,
           type: isWater ? 'water' : 'other',
           name: cleanName,
@@ -425,34 +456,13 @@ export default function App() {
           fat: df.fat || Number((((p100?.fat || 0) * vol) / 100).toFixed(1)),
           timestamp: df.timestamp || Date.now()
         });
-        await dbService.deleteFoodLog(df.id);
       }
-    }
-
-    const currentLiquids: LiquidLogEntry[] = await dbService.getLiquidLogsByDate(selectedDate);
-    let repairedAny = false;
-    for (const l of currentLiquids) {
-      const isWater = l.type === 'water' || (l.name || '').trim().toLowerCase() === 'su';
-      if (!isWater && (l.kcal || 0) === 0 && (l.volumeMl || 0) > 0) {
-        const p100 = lookupDrinkPer100Ml(l.name);
-        if (p100 && p100.kcal > 0) {
-          repairedAny = true;
-          const r = l.volumeMl / 100;
-          await dbService.deleteLiquidLog(l.id);
-          await dbService.addLiquidLog({
-            ...l,
-            kcal: Math.round(p100.kcal * r),
-            protein: Number((p100.protein * r).toFixed(1)),
-            carbs: Number((p100.carbs * r).toFixed(1)),
-            fat: Number((p100.fat * r).toFixed(1))
-          });
-        }
-      }
+      await dbService.deleteFoodLog(df.id);
     }
 
     const [finalFoods, finalLiquids] = await Promise.all([
-      dbService.getFoodLogsByDate(selectedDate),
-      repairedAny ? dbService.getLiquidLogsByDate(selectedDate) : Promise.resolve(currentLiquids)
+      didMigrate ? dbService.getFoodLogsByDate(selectedDate) : Promise.resolve(rawFoods),
+      didMigrate ? dbService.getLiquidLogsByDate(selectedDate) : Promise.resolve(dedupedLiquids)
     ]);
 
     setFoodLogs(finalFoods || []);
@@ -494,11 +504,11 @@ export default function App() {
   const consumedCarbs = Math.round((foodLogs.reduce((s, x) => s + x.carbs, 0) + liquidCarbs) * 10) / 10;
   const consumedFat = Math.round((foodLogs.reduce((s, x) => s + x.fat, 0) + liquidFat) * 10) / 10;
 
+  // 8. "Yakılan" yalnızca eklenen antrenmanların toplamı
   const baseTdee = calculateBaseTdee(profile);
   const workoutKcal = Math.round(workouts.reduce((s, w) => s + w.estimatedCalories, 0));
-  const totalBurnedKcal = baseTdee + workoutKcal;
   const stats = calculateTdeeStats(profile);
-  const targetKcal = profile.customCalorieTarget || totalBurnedKcal;
+  const targetKcal = profile.customCalorieTarget || stats.targetKcal || 2000;
 
   const waterGoalMl = Math.max(500, (profile.waterGoalLiters || 3) * 1000);
   const bucketFillPct = Math.min(100, Math.round((waterMl / waterGoalMl) * 100));
@@ -719,7 +729,6 @@ export default function App() {
 
     const hasWorkout = wouts7.length > 0;
     const workoutCal7 = Math.round(wouts7.reduce((s, w) => s + w.estimatedCalories, 0));
-    const burnedCal7 = baseTdee * 7 + workoutCal7;
 
     const weights = metrics7.map((m) => m.weightKg).filter((v): v is number => typeof v === 'number' && v > 0);
     const fats = metrics7.map((m) => m.bodyFatPct).filter((v): v is number => typeof v === 'number' && v > 0);
@@ -747,8 +756,8 @@ export default function App() {
       },
       {
         title: 'Yakılan Kalori',
-        good: baseTdee > 0 ? `7 günlük tahmini toplam ${burnedCal7} kcal.` : 'veri yok',
-        advice: 'Profildeki aktivite seviyesini güncel tut.'
+        good: hasWorkout ? `7 günlük antrenman yakımı ${workoutCal7} kcal.` : 'veri yok',
+        advice: 'Antrenman süre ve yoğunluklarını düzenli gir.'
       },
       {
         title: 'Kilo',
@@ -778,7 +787,7 @@ export default function App() {
         calorieMacros: hasFood ? { avgKcal7, avgPro7, avgCarb7, avgFat7, targetKcal } : 'veri yok',
         liquid: hasLiquid ? { avgLiquidMl, waterGoalMl } : 'veri yok',
         workout: hasWorkout ? { count: wouts7.length, workoutCal7 } : 'veri yok',
-        burnedCalories: baseTdee > 0 ? { baseTdee, burnedCal7 } : 'veri yok',
+        burnedCalories: hasWorkout ? { workoutCal7 } : 'veri yok',
         weight: weights.length > 0 ? weights : 'veri yok',
         bodyFat: fats.length > 0 ? fats : 'veri yok',
         measurements: waists.length > 0 ? waists : 'veri yok'
@@ -952,7 +961,7 @@ export default function App() {
             <section className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 space-y-3">
               <CalorieHeroRing
                 consumedKcal={consumedKcal}
-                burnedKcal={totalBurnedKcal}
+                burnedKcal={workoutKcal}
                 targetKcal={targetKcal}
                 proteinG={consumedProtein}
                 proteinTargetG={stats.proteinGrams}
@@ -963,22 +972,13 @@ export default function App() {
                 waterPct={bucketFillPct}
                 reduceMotion={reduceMotion}
               />
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={openSnackLogger}
-                  className="py-2.5 px-3 bg-zinc-950 border border-zinc-800 hover:border-emerald-400/60 text-zinc-100 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition"
-                >
-                  <Cookie className="w-4 h-4 text-emerald-400" /> Ara Öğün / Atıştırmalık
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void runSevenDayAiReview()}
-                  className="py-2.5 px-3 bg-emerald-400/15 border border-emerald-400/50 text-emerald-300 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition"
-                >
-                  <Sparkles className="w-4 h-4" /> AI Yorumu
-                </button>
-              </div>
+              <button
+                type="button"
+                onClick={() => void runSevenDayAiReview()}
+                className="w-full py-2.5 px-3 bg-emerald-400/15 border border-emerald-400/50 text-emerald-300 rounded-2xl text-xs font-bold flex items-center justify-center gap-1.5 transition"
+              >
+                <Sparkles className="w-4 h-4" /> AI Yorumu
+              </button>
             </section>
 
             <section className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 space-y-3">
@@ -1032,7 +1032,11 @@ export default function App() {
                     setCustomWaterOpen((o) => !o);
                     setRemoveWaterOpen(false);
                   }}
-                  className="py-2 bg-zinc-950 border border-zinc-800 text-zinc-200 rounded-xl font-bold"
+                  className={`py-2 rounded-xl font-bold border ${
+                    customWaterOpen
+                      ? 'bg-sky-400 text-slate-950 border-sky-400'
+                      : 'bg-zinc-950 border-zinc-800 text-zinc-200'
+                  }`}
                 >
                   Özel Ekle
                 </button>
@@ -1042,7 +1046,11 @@ export default function App() {
                     setRemoveWaterOpen((o) => !o);
                     setCustomWaterOpen(false);
                   }}
-                  className="py-2 bg-zinc-950 border border-zinc-800 text-zinc-300 rounded-xl font-bold"
+                  className={`py-2 rounded-xl font-bold border ${
+                    removeWaterOpen
+                      ? 'bg-sky-400 text-slate-950 border-sky-400'
+                      : 'bg-zinc-950 border-zinc-800 text-zinc-300'
+                  }`}
                 >
                   Su Çıkar
                 </button>
@@ -1330,26 +1338,29 @@ export default function App() {
               <div className="font-semibold text-sky-300">{editingDrinkModal.name}</div>
 
               <div className="flex flex-wrap gap-1.5">
-                {DRINK_EDIT_UNITS.map((u) => (
-                  <button
-                    key={u.name}
-                    type="button"
-                    onClick={() =>
-                      setEditingDrinkModal({
-                        ...editingDrinkModal,
-                        unitName: u.name,
-                        customMl: String(totalMl)
-                      })
-                    }
-                    className={`px-2.5 py-1.5 rounded-full font-semibold ${
-                      editingDrinkModal.unitName === u.name
-                        ? 'bg-sky-400 text-slate-950'
-                        : 'bg-zinc-950 text-zinc-300 border border-zinc-800'
-                    }`}
-                  >
-                    {u.name}
-                  </button>
-                ))}
+                {DRINK_EDIT_UNITS.map((u) => {
+                  const sel = editingDrinkModal.unitName === u.name;
+                  return (
+                    <button
+                      key={u.name}
+                      type="button"
+                      onClick={() =>
+                        setEditingDrinkModal({
+                          ...editingDrinkModal,
+                          unitName: u.name,
+                          customMl: String(totalMl)
+                        })
+                      }
+                      className={`px-2.5 py-1.5 rounded-full font-semibold flex items-center gap-1 ${
+                        sel
+                          ? 'bg-sky-400 text-slate-950 font-bold'
+                          : 'bg-zinc-950 text-zinc-300 border border-zinc-800'
+                      }`}
+                    >
+                      {sel && <Check className="w-3 h-3" />} {u.name}
+                    </button>
+                  );
+                })}
               </div>
 
               {editingDrinkModal.unitName === 'ml' ? (
