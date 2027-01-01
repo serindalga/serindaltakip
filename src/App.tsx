@@ -41,17 +41,21 @@ function formatDate(d: Date): string {
   return `${y}-${m}-${day}`;
 }
 
-function addDays(dateStr: string, delta: number): string {
+function addDays(dateStr: string, delta: number, maxDate?: string): string {
   const [y, m, d] = dateStr.split('-').map(Number);
   const dt = new Date(y, m - 1, d);
   dt.setDate(dt.getDate() + delta);
-  return formatDate(dt);
+  const res = formatDate(dt);
+  if (maxDate && res > maxDate) return maxDate;
+  return res;
 }
 
-function addMonths(dateStr: string, delta: number): string {
+function addMonths(dateStr: string, delta: number, maxDate?: string): string {
   const [y, m, d] = dateStr.split('-').map(Number);
   const dt = new Date(y, m - 1 + delta, d);
-  return formatDate(dt);
+  const res = formatDate(dt);
+  if (maxDate && res > maxDate) return maxDate;
+  return res;
 }
 
 function calculateBaseTdee(p: UserProfile): number {
@@ -326,11 +330,14 @@ export default function App() {
   const [openMealId, setOpenMealId] = useState<string | null>(null);
   const [snacksOpen, setSnacksOpen] = useState(true);
   const [drinksListOpen, setDrinksListOpen] = useState(false);
+  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
 
   const [loggerTarget, setLoggerTarget] = useState<{
     mealId: string;
     mealName: MealType;
     initialMode?: 'search' | 'drinks' | 'quick';
+    isSnackFlow?: boolean;
+    templateId?: string;
   } | null>(null);
   const [editingEntry, setEditingEntry] = useState<{ entry: FoodLogEntry; draft: BasketItem; manual: boolean } | null>(
     null
@@ -374,6 +381,7 @@ export default function App() {
     localStorage.setItem('makrotakip_reduce_motion', reduceMotion ? '1' : '0');
   }, [reduceMotion]);
   useEffect(() => {
+    if (selectedDate > todayStr) setSelectedDate(todayStr);
     void refreshAll();
   }, [selectedDate]);
   useEffect(
@@ -544,11 +552,16 @@ export default function App() {
   function openNextMealLogger() {
     const nextNum = mealGroups.length + 1;
     const name: MealType = `Öğün ${nextNum}`;
-    setLoggerTarget({ mealId: `meal_${nextNum}`, mealName: name, initialMode: 'search' });
+    setLoggerTarget({ mealId: `meal_${nextNum}`, mealName: name, initialMode: 'search', isSnackFlow: false });
   }
 
   function openSnackLogger() {
-    setLoggerTarget({ mealId: 'meal_snack', mealName: 'Ara Öğün / Atıştırmalık', initialMode: 'search' });
+    setLoggerTarget({
+      mealId: 'meal_snack',
+      mealName: 'Ara Öğün / Atıştırmalık',
+      initialMode: 'search',
+      isSnackFlow: true
+    });
   }
 
   async function addWater(ml: number) {
@@ -804,6 +817,7 @@ export default function App() {
   const [selYear, selMonth, selDay] = selectedDate.split('-');
   const daysInSelectedMonth = new Date(Number(selYear), Number(selMonth), 0).getDate();
   const firstWeekday = (new Date(Number(selYear), Number(selMonth) - 1, 1).getDay() + 6) % 7;
+  const isAtToday = selectedDate >= todayStr;
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col max-w-md mx-auto overflow-x-hidden">
@@ -811,7 +825,7 @@ export default function App() {
         <div className="flex items-center justify-between gap-2">
           <button
             type="button"
-            onClick={() => setSelectedDate(addDays(selectedDate, -1))}
+            onClick={() => setSelectedDate(addDays(selectedDate, -1, todayStr))}
             className="p-2 bg-zinc-950 rounded-2xl text-zinc-300"
           >
             <ChevronLeft className="w-5 h-5" />
@@ -825,25 +839,26 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => setSelectedDate(addDays(selectedDate, 1))}
-            className="p-2 bg-zinc-950 rounded-2xl text-zinc-300"
+            disabled={isAtToday}
+            onClick={() => setSelectedDate(addDays(selectedDate, 1, todayStr))}
+            className="p-2 bg-zinc-950 rounded-2xl text-zinc-300 disabled:opacity-30"
           >
             <ChevronRight className="w-5 h-5" />
           </button>
         </div>
 
-        <div className="flex items-center justify-between gap-1 text-[11px]">
+        <div className="flex items-center justify-center gap-2 text-[11px]">
           {[
             ['Bugün', todayStr],
-            ['-1 gün', addDays(todayStr, -1)],
-            ['-7 gün', addDays(todayStr, -7)],
-            ['-1 ay', addMonths(todayStr, -1)]
+            ['-1 gün', addDays(todayStr, -1, todayStr)],
+            ['-7 gün', addDays(todayStr, -7, todayStr)],
+            ['-1 ay', addMonths(todayStr, -1, todayStr)]
           ].map(([lbl, d]) => (
             <button
               key={lbl}
               type="button"
               onClick={() => setSelectedDate(d)}
-              className={`px-2 py-1 rounded-xl border ${
+              className={`px-3 py-1 rounded-xl border ${
                 selectedDate === d
                   ? 'bg-emerald-400 text-black border-emerald-400 font-bold'
                   : 'bg-zinc-950 text-zinc-300 border-zinc-800'
@@ -852,20 +867,6 @@ export default function App() {
               {lbl}
             </button>
           ))}
-          <button
-            type="button"
-            onClick={() => setSelectedDate(addDays(selectedDate, 1))}
-            className="px-1.5 py-1 rounded-xl bg-zinc-950 border border-zinc-800 text-zinc-300"
-          >
-            +1g
-          </button>
-          <button
-            type="button"
-            onClick={() => setSelectedDate(addMonths(selectedDate, 1))}
-            className="px-1.5 py-1 rounded-xl bg-zinc-950 border border-zinc-800 text-zinc-300"
-          >
-            +1a
-          </button>
         </div>
 
         {calendarOpen && (
@@ -881,6 +882,7 @@ export default function App() {
               ))}
               {Array.from({ length: daysInSelectedMonth }, (_, i) => {
                 const dStr = `${selYear}-${selMonth}-${String(i + 1).padStart(2, '0')}`;
+                const future = dStr > todayStr;
                 const hasFood = monthFoodDays.has(dStr);
                 const hasWorkout = monthWorkoutDays.has(dStr);
                 const active = dStr === selectedDate;
@@ -888,11 +890,12 @@ export default function App() {
                   <button
                     key={dStr}
                     type="button"
+                    disabled={future}
                     onClick={() => {
                       setSelectedDate(dStr);
                       setCalendarOpen(false);
                     }}
-                    className={`py-1.5 rounded-xl flex flex-col items-center ${
+                    className={`py-1.5 rounded-xl flex flex-col items-center disabled:opacity-25 ${
                       active ? 'bg-emerald-400 text-black font-bold' : 'bg-zinc-900 text-zinc-200'
                     }`}
                   >
@@ -1172,7 +1175,14 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setLoggerTarget({ mealId: grp.mealId, mealName: grp.mealName, initialMode: 'search' })}
+                        onClick={() =>
+                          setLoggerTarget({
+                            mealId: grp.mealId,
+                            mealName: grp.rawMeal,
+                            initialMode: 'search',
+                            isSnackFlow: false
+                          })
+                        }
                         className="p-2 bg-emerald-400 text-black font-bold rounded-xl"
                       >
                         <Plus className="w-4 h-4" />
@@ -1602,6 +1612,46 @@ export default function App() {
         </div>
       )}
 
+      {plusMenuOpen && (
+        <div className="fixed inset-0 z-40 bg-black/50 flex items-end justify-center pb-24" onClick={() => setPlusMenuOpen(false)}>
+          <div
+            className="bg-zinc-900 border border-zinc-800 rounded-3xl p-3 w-full max-w-xs grid grid-cols-3 gap-2 text-xs"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setPlusMenuOpen(false);
+                openNextMealLogger();
+              }}
+              className="py-3 bg-zinc-950 hover:border-emerald-400 border border-zinc-800 rounded-2xl flex flex-col items-center gap-1 font-bold text-emerald-400"
+            >
+              <Utensils className="w-4 h-4" /> Yemek
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPlusMenuOpen(false);
+                setLoggerTarget({ mealId: 'meal_drink', mealName: 'Öğün 1', initialMode: 'drinks' });
+              }}
+              className="py-3 bg-zinc-950 hover:border-sky-400 border border-zinc-800 rounded-2xl flex flex-col items-center gap-1 font-bold text-sky-400"
+            >
+              <Droplets className="w-4 h-4" /> İçecek
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setPlusMenuOpen(false);
+                openSnackLogger();
+              }}
+              className="py-3 bg-zinc-950 hover:border-amber-400 border border-zinc-800 rounded-2xl flex flex-col items-center gap-1 font-bold text-amber-400"
+            >
+              <Cookie className="w-4 h-4" /> Atıştırmalık
+            </button>
+          </div>
+        </div>
+      )}
+
       <nav className="fixed bottom-0 inset-x-0 max-w-md mx-auto bg-zinc-900/95 backdrop-blur border-t border-zinc-800 pb-safe pt-2 px-3 z-30">
         <div className="grid grid-cols-5 items-center gap-1">
           <button
@@ -1623,8 +1673,8 @@ export default function App() {
           <div className="flex justify-center">
             <button
               type="button"
-              onClick={openNextMealLogger}
-              aria-label="Öğün Ekle"
+              onClick={() => setPlusMenuOpen((o) => !o)}
+              aria-label="Ekle"
               className="-mt-6 w-14 h-14 rounded-full bg-emerald-400 text-black flex items-center justify-center shadow-lg"
             >
               <Plus className="w-7 h-7 stroke-[2.6]" />
@@ -1655,6 +1705,7 @@ export default function App() {
           mealId={loggerTarget.mealId}
           initialMeal={loggerTarget.mealName}
           initialMode={loggerTarget.initialMode}
+          isSnackFlow={loggerTarget.isSnackFlow}
           existingMealLogs={foodLogs.filter((f) => mealKeyFromName(f.meal) === mealKeyFromName(loggerTarget.mealName))}
           onClose={() => setLoggerTarget(null)}
           onSaved={() => void refreshAll()}
