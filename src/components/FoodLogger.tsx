@@ -63,6 +63,7 @@ export interface BasketItem {
   basePer100g: { kcal: number | null; protein: number | null; carbs: number | null; fat: number | null };
   isProteinPowderFlow?: boolean;
   scoopGrams?: number;
+  scoopGramsEstimated?: boolean;
   liquidChoiceMade?: boolean;
   liquidKind?: 'water' | 'milk';
   milkVariant?: string;
@@ -106,7 +107,7 @@ interface DrinkCatalogItem {
   aliases: string[];
   defaultUnitName: string;
   defaultMl: number;
-  kind: 'water' | 'tea' | 'coffee' | 'can' | 'bottle' | 'glass';
+  kind: 'water' | 'tea' | 'coffee' | 'can' | 'bottle' | 'glass' | 'powder';
   per100mlFallback: { kcal: number; protein: number; carbs: number; fat: number };
   variants?: DrinkVariantOption[];
 }
@@ -118,6 +119,127 @@ interface AiIngredient {
   protein: number;
   carbs: number;
   fat: number;
+}
+
+const SCOOP_CACHE_KEY = 'makrotakip_scoop_grams_v1';
+
+function readCachedScoopGrams(name: string): number | null {
+  try {
+    const map = JSON.parse(localStorage.getItem(SCOOP_CACHE_KEY) || '{}');
+    const v = Number(map[normalizeSearchText(name)]);
+    return v > 0 ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedScoopGrams(name: string, grams: number) {
+  try {
+    const map = JSON.parse(localStorage.getItem(SCOOP_CACHE_KEY) || '{}');
+    map[normalizeSearchText(name)] = grams;
+    localStorage.setItem(SCOOP_CACHE_KEY, JSON.stringify(map));
+  } catch {}
+}
+
+function isCreamOfRiceProduct(name: string): boolean {
+  const n = normalizeSearchText(name || '');
+  return n.includes('cream of rice') || n.includes('rice of cream') || n.includes('pirinc kremasi');
+}
+
+function isProteinPowderProduct(name: string, isLiquid?: boolean): boolean {
+  if (isLiquid) return false;
+  const n = normalizeSearchText(name || '');
+  return (
+    n.includes('protein tozu') ||
+    n.includes('whey') ||
+    n.includes('high pro') ||
+    n.includes('iso pro') ||
+    n.includes('casein') ||
+    n.includes('kazein') ||
+    n.includes('gainer') ||
+    n.includes('protein shake')
+  );
+}
+
+function resolveScoopGrams(name: string, explicitScoop?: number): { grams: number; estimated: boolean } {
+  if (explicitScoop && explicitScoop > 0) {
+    writeCachedScoopGrams(name, explicitScoop);
+    return { grams: explicitScoop, estimated: false };
+  }
+  const cached = readCachedScoopGrams(name);
+  if (cached) return { grams: cached, estimated: false };
+  if (isCreamOfRiceProduct(name)) return { grams: 50, estimated: true };
+  return { grams: 30, estimated: true };
+}
+
+function isAllowedDrinkResult(name: string, categoriesText = ''): boolean {
+  const n = normalizeSearchText(`${name} ${categoriesText}`);
+  const forbidden = [
+    'sutlac',
+    'pudding',
+    'cake',
+    'pasta',
+    'cookie',
+    'biscuit',
+    'biskuvi',
+    'chocolate',
+    'cikolata',
+    'bread',
+    'ekmek',
+    'cheese',
+    'peynir',
+    'yogurt',
+    'yoğurt',
+    'meat',
+    'chicken',
+    'tavuk',
+    'sauce',
+    'sos',
+    'chips',
+    'cips',
+    'candy',
+    'sekerleme',
+    'ice cream',
+    'dondurma',
+    'apple fruit',
+    'whole apple'
+  ];
+  if (forbidden.some((f) => n.includes(f))) return false;
+  if (
+    n.includes('protein tozu') ||
+    n.includes('whey') ||
+    n.includes('high pro') ||
+    n.includes('shake') ||
+    n.includes('toz icecek') ||
+    n.includes('powder drink')
+  ) {
+    return true;
+  }
+  const drinkTokens = [
+    'su',
+    'water',
+    'kola',
+    'cola',
+    'soda',
+    'maden suyu',
+    'ayran',
+    'kefir',
+    'sut',
+    'milk',
+    'cay',
+    'tea',
+    'kahve',
+    'coffee',
+    'meyve suyu',
+    'juice',
+    'limonata',
+    'lemonade',
+    'salgam',
+    'ice tea',
+    'drink',
+    'beverage'
+  ];
+  return drinkTokens.some((t) => n.includes(t));
 }
 
 const MILK_OPTIONS: Record<string, { label: string; presetKey: any; per100ml: { kcal: number; protein: number; carbs: number; fat: number } }> = {
@@ -141,30 +263,6 @@ const SOLID_FATS: Record<string, { label: string; kcalPer100g: number; fatPer100
   butter: { label: 'Tereyağı', kcalPer100g: 717, fatPer100g: 81 },
   margarine: { label: 'Margarin', kcalPer100g: 717, fatPer100g: 80 }
 };
-
-function isProteinPowderProduct(name: string, isLiquid?: boolean): boolean {
-  if (isLiquid) return false;
-  const n = normalizeSearchText(name || '');
-  return (
-    n.includes('protein tozu') ||
-    n.includes('whey') ||
-    n.includes('high pro') ||
-    n.includes('iso pro') ||
-    n.includes('casein') ||
-    n.includes('kazein') ||
-    n.includes('gainer') ||
-    n.includes('protein shake')
-  );
-}
-
-function getScoopGramsForBrand(name: string): number {
-  const n = normalizeSearchText(name || '');
-  if (n.includes('proteinocean')) return 25;
-  if (n.includes('bigjoy') || n.includes('big joy')) return 33;
-  if (n.includes('hardline')) return 35;
-  if (n.includes('hiq')) return 30;
-  return 30;
-}
 
 function buildSensibleUnits(name: string, defaultServingGrams: number, pieceGrams?: number): PortionUnit[] {
   const n = normalizeSearchText(name || '');
@@ -319,7 +417,7 @@ const DRINK_CATALOG: DrinkCatalogItem[] = [
     id: 'd_meyve_suyu',
     name: 'Meyve Suyu',
     icon: '🍊',
-    aliases: ['portakal suyu', 'visne suyu', 'elma suyu', 'nektar'],
+    aliases: ['portakal suyu', 'elma suyu', 'visne suyu', 'nektar'],
     defaultUnitName: 'su bardağı',
     defaultMl: 200,
     kind: 'glass',
@@ -374,7 +472,8 @@ const DRINK_CATALOG: DrinkCatalogItem[] = [
   { id: 'd_limonata', name: 'Limonata', icon: '🍋', aliases: ['lemonade'], defaultUnitName: 'su bardağı', defaultMl: 250, kind: 'glass', per100mlFallback: { kcal: 40, protein: 0.1, carbs: 10.5, fat: 0 } },
   { id: 'd_ayran', name: 'Ayran', icon: '🥛', aliases: ['yayik ayran'], defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass', per100mlFallback: { kcal: 37, protein: 2.0, carbs: 2.8, fat: 1.9 } },
   { id: 'd_kefir', name: 'Kefir', icon: '🥛', aliases: ['sade kefir'], defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass', per100mlFallback: { kcal: 52, protein: 3.2, carbs: 4.5, fat: 2.5 } },
-  { id: 'd_salgam', name: 'Şalgam', icon: '🧃', aliases: ['salgam'], defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass', per100mlFallback: { kcal: 12, protein: 0.4, carbs: 2.5, fat: 0 } }
+  { id: 'd_salgam', name: 'Şalgam', icon: '🧃', aliases: ['salgam'], defaultUnitName: 'su bardağı', defaultMl: 200, kind: 'glass', per100mlFallback: { kcal: 12, protein: 0.4, carbs: 2.5, fat: 0 } },
+  { id: 'd_whey_toz', name: 'Protein Tozu (Whey)', icon: '🏋️', aliases: ['whey', 'protein shake', 'toz icecek'], defaultUnitName: '1 ölçek', defaultMl: 30, kind: 'powder', per100mlFallback: { kcal: 390, protein: 78, carbs: 7, fat: 6 } }
 ];
 
 export function lookupDrinkPer100Ml(name: string): { kcal: number; protein: number; carbs: number; fat: number } | null {
@@ -399,20 +498,77 @@ function searchDrinkCatalogInstant(query: string): DrinkCatalogItem[] {
   if (!n) return DRINK_CATALOG;
   return DRINK_CATALOG.filter((d) => {
     const hay = [d.name, ...d.aliases].map(normalizeSearchText).join(' ');
-    return hay.includes(n) || n.split(/\s+/).every((tok) => hay.includes(tok));
+    return (hay.includes(n) || n.split(/\s+/).every((tok) => hay.includes(tok))) && isAllowedDrinkResult(d.name, d.kind);
   });
 }
 
-const DEFAULT_MEALS = [
-  'Kahvaltı',
-  'Öğle',
-  'Akşam',
-  'Öğün 1',
-  'Öğün 2',
-  'Öğün 3',
-  'Öğün 4',
-  'Öğün 5'
-];
+async function searchDrinkDatabases(query: string): Promise<any[]> {
+  const q = query.trim();
+  if (q.length < 2) return [];
+  const results: any[] = [];
+
+  try {
+    const offUrl = `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=8`;
+    const res = await fetch(offUrl);
+    if (res.ok) {
+      const data = await res.json();
+      for (const p of data.products || []) {
+        const name = String(p.product_name_tr || p.product_name || '').trim();
+        const cats = String(p.categories || '');
+        if (!name || !isAllowedDrinkResult(name, cats)) continue;
+        const n = p.nutriments || {};
+        const kcalRaw = n['energy-kcal_100g'];
+        const isPowder = isProteinPowderProduct(name, false);
+        results.push({
+          id: `off_d_${p.code || name}`,
+          name,
+          brand: p.brands || 'Open Food Facts',
+          isLiquid: !isPowder,
+          source: 'Veritabanı',
+          per100g: {
+            kcal: typeof kcalRaw === 'number' ? Math.round(kcalRaw) : 0,
+            protein: typeof n.proteins_100g === 'number' ? Number(n.proteins_100g.toFixed(1)) : 0,
+            carbs: typeof n.carbohydrates_100g === 'number' ? Number(n.carbohydrates_100g.toFixed(1)) : 0,
+            fat: typeof n.fat_100g === 'number' ? Number(n.fat_100g.toFixed(1)) : 0
+          }
+        });
+      }
+    }
+  } catch {}
+
+  try {
+    const usdaUrl = `https://api.nal.usda.gov/fdc/v1/foods/search?api_key=DEMO_KEY&query=${encodeURIComponent(q)}&pageSize=6`;
+    const res = await fetch(usdaUrl);
+    if (res.ok) {
+      const data = await res.json();
+      for (const f of data.foods || []) {
+        const name = String(f.description || '').trim();
+        const cats = String(f.foodCategory || '');
+        if (!name || !isAllowedDrinkResult(name, cats)) continue;
+        const nutrients = f.foodNutrients || [];
+        const getNut = (id: number) => nutrients.find((x: any) => x.nutrientId === id)?.value || 0;
+        const isPowder = isProteinPowderProduct(name, false);
+        results.push({
+          id: `usda_d_${f.fdcId || name}`,
+          name,
+          brand: 'USDA',
+          isLiquid: !isPowder,
+          source: 'Veritabanı',
+          per100g: {
+            kcal: Math.round(getNut(1008)),
+            protein: Number(getNut(1003).toFixed(1)),
+            carbs: Number(getNut(1005).toFixed(1)),
+            fat: Number(getNut(1004).toFixed(1))
+          }
+        });
+      }
+    }
+  } catch {}
+
+  return results;
+}
+
+const DEFAULT_MEALS = ['Kahvaltı', 'Öğle', 'Akşam', 'Öğün 1', 'Öğün 2', 'Öğün 3', 'Öğün 4', 'Öğün 5'];
 const LAST_PORTION_KEY = 'makrotakip_last_portion_v1';
 const AUTO_SAVED_KEY = 'makrotakip_auto_saved_ids_v1';
 const MEAL_ADD_COUNT_KEY = 'makrotakip_meal_add_counts_v1';
@@ -436,9 +592,16 @@ function formatPortion(qty: number, unitName: string, total: number, isLiquid?: 
 
 export function computeBasketItem(item: BasketItem): BasketItem {
   const unitObj = item.units.find((u) => u.name === item.unitName) || item.units[0];
-  const total = Math.round(Math.max(0, item.quantity) * Math.max(0, unitObj.gramsOrMl) * 10) / 10;
-  const ratio = total / 100;
+  let total = Math.round(Math.max(0, item.quantity) * Math.max(0, unitObj.gramsOrMl) * 10) / 10;
 
+  if (item.isProteinPowderFlow) {
+    const scoopG = Math.max(1, item.scoopGrams || 30);
+    if (item.unitName === '1 ölçek') total = scoopG;
+    else if (item.unitName === '2 ölçek') total = scoopG * 2;
+    else if (item.unitName === 'gram') total = Math.max(1, item.quantity);
+  }
+
+  const ratio = total / 100;
   const baseKcal = item.basePer100g.kcal === null ? 0 : item.basePer100g.kcal * ratio;
   const basePro = item.basePer100g.protein === null ? 0 : item.basePer100g.protein * ratio;
   const baseCarb = item.basePer100g.carbs === null ? 0 : item.basePer100g.carbs * ratio;
@@ -469,16 +632,18 @@ export function buildBasketItemFromRaw(raw: any): BasketItem {
   const cName = cleanFoodName(raw.name);
   const isLiquid = Boolean(raw.isLiquid);
   const isPowder = isProteinPowderProduct(cName, isLiquid);
-  const scoopG = Number(raw.scoopGrams || raw.servingSizeGrams) || getScoopGramsForBrand(cName);
-  const g = Math.max(1, Number(raw.defaultVolumeMl || raw.grams || scoopG) || 100);
+  const isCor = isCreamOfRiceProduct(cName);
+  const isScalable = isPowder || isCor;
+  const scoopInfo = resolveScoopGrams(cName, Number(raw.scoopGrams || raw.servingSizeGrams) || undefined);
+  const g = Math.max(1, Number(raw.defaultVolumeMl || raw.grams || scoopInfo.grams) || 100);
 
   let units: PortionUnit[];
   if (isLiquid) {
     units = Array.isArray(raw.units) && raw.units.length > 0 ? raw.units : resolveDrinkUnits(raw);
-  } else if (isPowder) {
+  } else if (isScalable) {
     units = [
-      { name: '1 ölçek', gramsOrMl: scoopG },
-      { name: '2 ölçek', gramsOrMl: scoopG * 2 },
+      { name: '1 ölçek', gramsOrMl: scoopInfo.grams },
+      { name: '2 ölçek', gramsOrMl: scoopInfo.grams * 2 },
       { name: 'gram', gramsOrMl: 1 }
     ];
   } else {
@@ -500,14 +665,14 @@ export function buildBasketItemFromRaw(raw: any): BasketItem {
   const matchedUnit = saved ? units.find((u) => u.name === saved.unitName) : undefined;
   const preferredUnit = raw.defaultUnitName ? units.find((u) => u.name === raw.defaultUnitName) : undefined;
   const defaultUnit = matchedUnit || preferredUnit || units[0];
-  const defaultQty = matchedUnit && saved ? saved.quantity : defaultUnit.name === 'gram' ? g : 1;
+  const defaultQty = matchedUnit && saved ? saved.quantity : defaultUnit.name === 'gram' ? scoopInfo.grams : 1;
 
   return computeBasketItem({
     id: crypto.randomUUID(),
     name: cName,
     brand: raw.brand || '',
     imageUrl: raw.imageUrl || '',
-    estimated: Boolean(raw.estimated),
+    estimated: Boolean(raw.estimated) || (isScalable && scoopInfo.estimated),
     missingNutrition: Boolean(raw.missingNutrition) || per100g.kcal === null,
     categoryHint: raw.categoryHint,
     ingredients: Array.isArray(raw.ingredients) ? raw.ingredients : undefined,
@@ -524,7 +689,8 @@ export function buildBasketItemFromRaw(raw: any): BasketItem {
     isReadyDrink: isLiquid,
     basePer100g: per100g,
     isProteinPowderFlow: isPowder,
-    scoopGrams: scoopG,
+    scoopGrams: scoopInfo.grams,
+    scoopGramsEstimated: scoopInfo.estimated,
     liquidChoiceMade: false,
     liquidKind: 'water',
     milkVariant: 'lactose_free',
@@ -599,8 +765,11 @@ export const FoodLogger: React.FC<Props> = ({
   const [hiqProductChoice, setHiqProductChoice] = useState(HIQ_PRODUCTS[0]);
   const [hiqFlavorChoice, setHiqFlavorChoice] = useState(HIQ_FLAVORS[0]);
 
+  // 1. İçecek araması: 2 harf sonrası kayıtlı sonuçlar + "Ara" ile veritabanları + AI fallback
   const [drinkQuery, setDrinkQuery] = useState('');
-  const [drinkResults, setDrinkResults] = useState<DrinkCatalogItem[]>(DRINK_CATALOG);
+  const [drinkCatalogMatches, setDrinkCatalogMatches] = useState<DrinkCatalogItem[]>(DRINK_CATALOG);
+  const [drinkDbResults, setDrinkDbResults] = useState<any[]>([]);
+  const [drinkAiResults, setDrinkAiResults] = useState<any[]>([]);
   const [addedDrinkId, setAddedDrinkId] = useState<string | null>(null);
   const [selectedDrinkToConfigure, setSelectedDrinkToConfigure] = useState<{
     item: DrinkCatalogItem;
@@ -616,7 +785,7 @@ export const FoodLogger: React.FC<Props> = ({
   const [selectedAutoIds, setSelectedAutoIds] = useState<Set<string>>(new Set());
   const [editingCustomProd, setEditingCustomProd] = useState<any | null>(null);
 
-  // 9. Kayıtlı Öğünler (Şablonlar) tam düzenleme state'leri
+  // 3. Kayıtlı Öğünler
   const [savedMeals, setSavedMeals] = useState<any[]>([]);
   const [emptySavedMealsNotice, setEmptySavedMealsNotice] = useState<string[]>([]);
   const [expandedMealId, setExpandedMealId] = useState<string | null>(null);
@@ -652,7 +821,6 @@ export const FoodLogger: React.FC<Props> = ({
     };
   }, []);
 
-  // 5. Seçim ekranı açılınca görünür alana kaydır
   useEffect(() => {
     if (activeEditor || selectedDrinkToConfigure || hiqPickerOpen) {
       sheetScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -669,11 +837,9 @@ export const FoodLogger: React.FC<Props> = ({
     setCustomProducts(prods || []);
     const allMeals = meals || [];
     setSavedMeals(allMeals);
-
-    // İçeriği gerçekten boş olan kayıtlı öğünleri bildir
-    const empties = allMeals.filter((m: any) => !Array.isArray(m.items) || m.items.length === 0).map((m: any) => m.name);
-    setEmptySavedMealsNotice(empties);
-
+    setEmptySavedMealsNotice(
+      allMeals.filter((m: any) => !Array.isArray(m.items) || m.items.length === 0).map((m: any) => m.name)
+    );
     try {
       const ids: string[] = JSON.parse(localStorage.getItem(AUTO_SAVED_KEY) || '[]');
       setAutoSavedIds(new Set(ids));
@@ -694,7 +860,7 @@ export const FoodLogger: React.FC<Props> = ({
       name: cleanFoodName(item.name),
       brand: item.brand || '',
       source: normalizeSource(item.source),
-      servingSizeGrams: Math.max(1, item.grams || 100),
+      servingSizeGrams: item.scoopGrams || Math.max(1, item.grams || 100),
       per100g: {
         kcal: item.basePer100g.kcal ?? 0,
         protein: item.basePer100g.protein ?? 0,
@@ -771,7 +937,6 @@ export const FoodLogger: React.FC<Props> = ({
     return rawText;
   }
 
-  // 6. Pişmiş/Çiğ, Yağlı/Yağsız değişince mevcut ölçü ve miktar AYNEN kalsın, yalnızca kcal ve makro güncellensin
   function applyCookingModifierToCards(cards: BasketItem[], answers: Record<string, string>): BasketItem[] {
     const cook = answers.cook || '';
     const fat = answers.fat || '';
@@ -810,7 +975,7 @@ export const FoodLogger: React.FC<Props> = ({
     const activeAnswers = answersOverride ?? selectedAnswers;
     const answerSuffix = Object.values(activeAnswers).filter(Boolean).join(', ');
     const finalPromptText = resolvedQuery
-      ? `${resolvedQuery}${answerSuffix ? ` [${answerSuffix}]` : ''}. Google Search grounding ile resmi besin değerlerini ara, bulamazsan tahmin et. Her ürünü ayrı kart olarak döndür.`
+      ? `${resolvedQuery}${answerSuffix ? ` [${answerSuffix}]` : ''}. Google Search grounding ile resmi besin değerlerini ve ölçek gramını (serving/scoop grams) ara, bulamazsan tahmin et.`
       : undefined;
 
     const seq = ++seqRef.current;
@@ -842,12 +1007,14 @@ export const FoodLogger: React.FC<Props> = ({
           const fat = Math.max(0, Number((Number(it.fat) || 0).toFixed(1)));
           const shortTitle = cleanFoodName(it.name || parts[idx] || resolvedQuery || 'Ürün');
           const grounded = Boolean(it.grounded || it.sourceUrl);
+          const scoopGrams = Number(it.scoopGrams || it.servingGrams) || undefined;
           const ing: AiIngredient[] = Array.isArray(it.ingredients) ? it.ingredients : [];
           return buildBasketItemFromRaw({
             name: shortTitle,
             brand: grounded ? 'Web' : 'AI',
             estimated: !grounded,
             source: grounded ? 'Veritabanı' : 'AI Tahmini',
+            scoopGrams,
             ingredients: ing,
             grams,
             kcal,
@@ -885,15 +1052,63 @@ export const FoodLogger: React.FC<Props> = ({
             : [];
 
       setAiCards(finalCards);
-      // Protein tozlu bir ürün çıktıysa doğrudan adım adım shake ekranını aç
       const powderCard = finalCards.find((c) => c.isProteinPowderFlow);
-      if (powderCard) {
-        openItemForEditingOrFlow(powderCard);
-      }
+      if (powderCard) openItemForEditingOrFlow(powderCard);
     } catch (err: any) {
       if (seq === seqRef.current) setError(err.message || 'AI araması başarısız.');
     } finally {
       if (seq === seqRef.current) setLoading(false);
+    }
+  }
+
+  async function handleDrinkSearch() {
+    const q = drinkQuery.trim();
+    if (q.length < 2) {
+      setError('En az 2 harf yaz.');
+      return;
+    }
+    setError('');
+    setLoading(true);
+    setDrinkDbResults([]);
+    setDrinkAiResults([]);
+
+    try {
+      const dbHits = await searchDrinkDatabases(q);
+      setDrinkDbResults(dbHits);
+      if (dbHits.length === 0) {
+        const res = await callAiApi(
+          {
+            action: 'analyze_food',
+            text: `YALNIZCA içecek, protein tozu, shake veya toz içecek döndür (yemek, meyve, sos, tatlı döndürme): ${q}. Google Search grounding ile ara, bulamazsan tahmin et.`,
+            useGoogleSearch: true
+          } as any,
+          { timeoutMs: 20000, maxRetries: 0 }
+        );
+        const items = (Array.isArray(res.items) ? res.items : []).filter((it: any) =>
+          isAllowedDrinkResult(it.name || q, 'drink')
+        );
+        setDrinkAiResults(
+          items.map((it: any) => ({
+            id: `ai_d_${crypto.randomUUID()}`,
+            name: cleanFoodName(it.name || q),
+            brand: 'AI',
+            isLiquid: !isProteinPowderProduct(it.name || q, false),
+            estimated: true,
+            source: 'AI Tahmini',
+            scoopGrams: Number(it.scoopGrams) || undefined,
+            per100g: {
+              kcal: Math.round(((Number(it.kcal) || 0) / Math.max(1, Number(it.grams) || 100)) * 100),
+              protein: Number((((Number(it.protein) || 0) / Math.max(1, Number(it.grams) || 100)) * 100).toFixed(1)),
+              carbs: Number((((Number(it.carbs) || 0) / Math.max(1, Number(it.grams) || 100)) * 100).toFixed(1)),
+              fat: Number((((Number(it.fat) || 0) / Math.max(1, Number(it.grams) || 100)) * 100).toFixed(1))
+            }
+          }))
+        );
+      }
+    } catch (err: any) {
+      setError(err.message || 'İçecek araması başarısız.');
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -943,9 +1158,8 @@ export const FoodLogger: React.FC<Props> = ({
     setError('');
     try {
       const compressed = await compressImageToBase64(file, 768);
-      if (kind === 'food') {
-        await runAiSearch(compressed);
-      } else {
+      if (kind === 'food') await runAiSearch(compressed);
+      else {
         const res = await callAiApi(
           { action: 'parse_label', mediaBase64: compressed.base64, mimeType: compressed.mimeType },
           { timeoutMs: 20000, maxRetries: 0 }
@@ -1036,7 +1250,7 @@ export const FoodLogger: React.FC<Props> = ({
         id: crypto.randomUUID(),
         date,
         meal: activeMeal,
-        name: `${cleanFoodName(item.name)}${liqNote} — ${formatPortion(item.quantity, item.unitName, item.grams, item.isLiquid)}${tag}`,
+        name: `${cleanFoodName(item.name)}${liqNote} — ${formatPortion(item.quantity, item.unitName, item.grams, false)}${tag}`,
         brand: item.brand,
         grams: Number(item.grams),
         kcal: Number(item.kcal),
@@ -1297,7 +1511,7 @@ export const FoodLogger: React.FC<Props> = ({
             </div>
           )}
 
-          {/* 3. PROTEIN SHAKE TEK EKRANDA SIRAYLA */}
+          {/* PROTEİN SHAKE / ÖLÇEKLİ ÜRÜN EKRANI */}
           {activeEditor && activeEditor.isProteinPowderFlow && (() => {
             const powderOnlyKcal = Math.max(0, activeEditor.kcal - (activeEditor.liquidKcal || 0));
             const powderOnlyPro = Math.max(0, Number((activeEditor.protein - (activeEditor.liquidProtein || 0)).toFixed(1)));
@@ -1310,7 +1524,10 @@ export const FoodLogger: React.FC<Props> = ({
                 <div className="flex items-start justify-between gap-2">
                   <div>
                     <div className="text-[11px] font-bold text-emerald-400">PROTEİN SHAKE HAZIRLA</div>
-                    <div className="font-bold text-white text-sm">{activeEditor.name}</div>
+                    <div className="font-bold text-white text-sm">
+                      {activeEditor.name}{' '}
+                      {activeEditor.scoopGramsEstimated && <span className="text-amber-300 text-[11px]">[tahmini]</span>}
+                    </div>
                   </div>
                   <button type="button" onClick={() => setActiveEditor(null)} className="p-1 text-zinc-400">
                     <X className="w-4 h-4" />
@@ -1319,7 +1536,37 @@ export const FoodLogger: React.FC<Props> = ({
 
                 {/* a) Toz */}
                 <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-2.5 space-y-2">
-                  <div className="font-bold text-zinc-200">a) Toz Miktarı (1 ölçek = {activeEditor.scoopGrams || 30}g)</div>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-zinc-200">a) Toz Miktarı</span>
+                    <div className="flex items-center gap-1">
+                      <span className="text-zinc-400 text-[11px]">1 ölçek:</span>
+                      <input
+                        type="number"
+                        min="5"
+                        max="150"
+                        value={activeEditor.scoopGrams || 30}
+                        onChange={(e) => {
+                          const gVal = Math.max(5, Number(e.target.value) || 30);
+                          writeCachedScoopGrams(activeEditor.name, gVal);
+                          const nextUnits: PortionUnit[] = [
+                            { name: '1 ölçek', gramsOrMl: gVal },
+                            { name: '2 ölçek', gramsOrMl: gVal * 2 },
+                            { name: 'gram', gramsOrMl: 1 }
+                          ];
+                          setActiveEditor(
+                            computeBasketItem({
+                              ...activeEditor,
+                              scoopGrams: gVal,
+                              scoopGramsEstimated: false,
+                              units: nextUnits
+                            })
+                          );
+                        }}
+                        className="w-16 bg-zinc-900 border border-zinc-700 rounded-lg px-2 py-0.5 text-white font-bold text-center"
+                      />
+                      <span className="text-zinc-400 text-[11px]">g</span>
+                    </div>
+                  </div>
                   <div className="grid grid-cols-3 gap-1.5">
                     {activeEditor.units.map((u) => {
                       const sel = activeEditor.unitName === u.name;
@@ -1397,7 +1644,6 @@ export const FoodLogger: React.FC<Props> = ({
                     </button>
                   </div>
 
-                  {/* c) Süt ise çeşidi */}
                   {activeEditor.liquidChoiceMade && activeEditor.liquidKind === 'milk' && (
                     <div className="space-y-1.5 pt-1">
                       <div className="font-bold text-zinc-300">c) Süt Çeşidi</div>
@@ -1421,7 +1667,6 @@ export const FoodLogger: React.FC<Props> = ({
                     </div>
                   )}
 
-                  {/* d) Sıvı miktarı */}
                   {activeEditor.liquidChoiceMade && (
                     <div className="space-y-1.5 pt-1">
                       <div className="font-bold text-zinc-300">d) Sıvı Miktarı</div>
@@ -1467,7 +1712,6 @@ export const FoodLogger: React.FC<Props> = ({
                   )}
                 </div>
 
-                {/* Altta Toz, Sıvı ve Toplam */}
                 <div className="bg-zinc-950 border border-zinc-800 rounded-xl p-2.5 space-y-1 text-[11px]">
                   <div className="flex justify-between text-zinc-300">
                     <span>Toz ({Math.round(activeEditor.grams)}g):</span>
@@ -1754,7 +1998,6 @@ export const FoodLogger: React.FC<Props> = ({
                 />
               </form>
 
-              {/* 6. PİŞMİŞ/ÇİĞ, YAĞLI/YAĞSIZ YALNIZCA KCAL VE MAKROYU DEĞİŞTİRİR, ÖLÇÜYÜ BOZMAZ */}
               {(searchQuery.trim().length > 0 || aiCards.length > 0) && (
                 <div className="flex flex-wrap gap-2">
                   {questionGroups.map((grp) => (
@@ -1768,9 +2011,7 @@ export const FoodLogger: React.FC<Props> = ({
                             onClick={() => {
                               const next = { ...selectedAnswers, [grp.key]: active ? '' : opt };
                               setSelectedAnswers(next);
-                              if (aiCards.length > 0) {
-                                setAiCards((prev) => applyCookingModifierToCards(prev, next));
-                              }
+                              if (aiCards.length > 0) setAiCards((prev) => applyCookingModifierToCards(prev, next));
                             }}
                             className={`px-2.5 py-1 rounded-full text-[11px] font-semibold flex items-center gap-1 transition ${
                               active ? 'bg-emerald-400 text-black font-bold' : 'text-zinc-300'
@@ -1827,9 +2068,7 @@ export const FoodLogger: React.FC<Props> = ({
                         </button>
                         <button
                           type="button"
-                          onClick={() =>
-                            card.isProteinPowderFlow ? openItemForEditingOrFlow(card) : addToBasketWithCheck(card)
-                          }
+                          onClick={() => (card.isProteinPowderFlow ? openItemForEditingOrFlow(card) : addToBasketWithCheck(card))}
                           className="px-3 py-1.5 bg-emerald-400 text-black font-bold rounded-xl"
                         >
                           Ekle
@@ -1873,11 +2112,7 @@ export const FoodLogger: React.FC<Props> = ({
                       isSelected ? 'bg-emerald-950/30 border-emerald-400' : 'bg-zinc-900 border-zinc-800'
                     }`}
                   >
-                    <button
-                      type="button"
-                      onClick={() => openItemForEditingOrFlow(draft)}
-                      className="flex-1 text-left min-w-0"
-                    >
+                    <button type="button" onClick={() => openItemForEditingOrFlow(draft)} className="flex-1 text-left min-w-0">
                       <div className="font-semibold text-sm text-white truncate flex items-center gap-1.5">
                         {isSelected && <Check className="w-4 h-4 text-emerald-400 shrink-0" />}
                         <span className="truncate">{cleanFoodName(item.name)}</span>
@@ -1911,20 +2146,29 @@ export const FoodLogger: React.FC<Props> = ({
             </div>
           )}
 
-          {/* 4. İÇECEKLER VE ÇEŞİT SORULARI */}
+          {/* 1. İÇECEK ARAMASI (2 harf sonrası kayıtlı + Ara ile OFF/USDA + AI fallback) */}
           {mode === 'drinks' && (
             <div className="space-y-3">
-              <input
-                type="text"
-                placeholder="İçecek filtrele (kola, maden suyu, süt, çay, kahve...)"
-                value={drinkQuery}
-                onChange={(e) => {
-                  const val = e.target.value;
-                  setDrinkQuery(val);
-                  setDrinkResults(searchDrinkCatalogInstant(val));
-                }}
-                className="w-full bg-zinc-900 border border-zinc-800 rounded-2xl px-4 py-2.5 text-sm text-white outline-none focus:border-sky-400"
-              />
+              <div className="flex gap-2">
+                <input
+                  type="text"
+                  placeholder="İçecek veya protein tozu ara..."
+                  value={drinkQuery}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setDrinkQuery(val);
+                    setDrinkCatalogMatches(val.trim().length >= 2 ? searchDrinkCatalogInstant(val) : DRINK_CATALOG);
+                  }}
+                  className="flex-1 bg-zinc-900 border border-zinc-800 rounded-2xl px-4 py-2.5 text-sm text-white outline-none focus:border-sky-400"
+                />
+                <button
+                  type="button"
+                  onClick={() => void handleDrinkSearch()}
+                  className="px-4 py-2.5 bg-sky-400 text-slate-950 font-bold rounded-2xl text-xs shrink-0"
+                >
+                  Ara
+                </button>
+              </div>
 
               {selectedDrinkToConfigure && (() => {
                 const { item, variantId, unitName, count, customMl } = selectedDrinkToConfigure;
@@ -1940,16 +2184,11 @@ export const FoodLogger: React.FC<Props> = ({
                       <span className="font-bold text-white text-sm">
                         {item.icon} {item.name}
                       </span>
-                      <button
-                        type="button"
-                        onClick={() => setSelectedDrinkToConfigure(null)}
-                        className="p-1 text-zinc-400"
-                      >
+                      <button type="button" onClick={() => setSelectedDrinkToConfigure(null)} className="p-1 text-zinc-400">
                         <X className="w-4 h-4" />
                       </button>
                     </div>
 
-                    {/* Çeşidi olan içeceklerde çeşit seçimi */}
                     {item.variants && item.variants.length > 0 && (
                       <div className="space-y-1">
                         <div className="text-[11px] font-bold text-sky-300">Çeşit Seçin:</div>
@@ -2044,23 +2283,92 @@ export const FoodLogger: React.FC<Props> = ({
                 );
               })()}
 
+              {(drinkDbResults.length > 0 || drinkAiResults.length > 0) && (
+                <div className="space-y-1.5">
+                  <div className="text-[11px] font-bold text-sky-300">
+                    {drinkDbResults.length > 0 ? 'Veritabanı Sonuçları (OFF / USDA)' : 'AI İçecek Tahminleri'}
+                  </div>
+                  {[...drinkDbResults, ...drinkAiResults].map((r: any) => {
+                    const draft = buildBasketItemFromRaw(r);
+                    return (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => {
+                          if (draft.isProteinPowderFlow) {
+                            openItemForEditingOrFlow(draft);
+                          } else {
+                            setSelectedDrinkToConfigure({
+                              item: {
+                                id: r.id,
+                                name: draft.name,
+                                icon: '🥤',
+                                aliases: [],
+                                defaultUnitName: 'su bardağı',
+                                defaultMl: 200,
+                                kind: 'glass',
+                                per100mlFallback: {
+                                  kcal: draft.basePer100g.kcal ?? 0,
+                                  protein: draft.basePer100g.protein ?? 0,
+                                  carbs: draft.basePer100g.carbs ?? 0,
+                                  fat: draft.basePer100g.fat ?? 0
+                                }
+                              },
+                              variantId: '',
+                              unitName: 'su bardağı',
+                              count: 1,
+                              customMl: '200'
+                            });
+                          }
+                        }}
+                        className="w-full p-3 bg-zinc-900 border border-sky-500/30 rounded-2xl flex justify-between items-center text-left text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-semibold text-white truncate">
+                            {draft.name} {r.estimated && <span className="text-amber-300">[tahmini]</span>}
+                          </div>
+                          <div className="text-zinc-400">
+                            {r.brand} • 100g/ml: {draft.basePer100g.kcal ?? 0} kcal
+                          </div>
+                        </div>
+                        <span className="text-sky-400 font-bold shrink-0">Seç</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
               <div className="grid grid-cols-3 gap-2">
-                {drinkResults.map((d: DrinkCatalogItem) => {
+                {drinkCatalogMatches.map((d: DrinkCatalogItem) => {
                   const isAdded = addedDrinkId === d.id;
                   const isSelected = selectedDrinkToConfigure?.item.id === d.id;
                   return (
                     <button
                       key={d.id}
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        if (d.kind === 'powder') {
+                          openItemForEditingOrFlow(
+                            buildBasketItemFromRaw({
+                              name: d.name,
+                              grams: 30,
+                              kcal: 117,
+                              protein: 23.4,
+                              carbs: 2.1,
+                              fat: 1.8,
+                              per100g: d.per100mlFallback
+                            })
+                          );
+                          return;
+                        }
                         setSelectedDrinkToConfigure({
                           item: d,
                           variantId: d.variants?.[0]?.id || '',
                           unitName: d.defaultUnitName,
                           count: 1,
                           customMl: String(d.defaultMl)
-                        })
-                      }
+                        });
+                      }}
                       className={`p-3 rounded-2xl border flex flex-col items-center justify-center gap-1 text-center transition ${
                         isSelected
                           ? 'bg-sky-400 text-slate-950 border-sky-400 font-bold'
@@ -2072,7 +2380,7 @@ export const FoodLogger: React.FC<Props> = ({
                       <span className="text-2xl">{isSelected || isAdded ? '✓' : d.icon}</span>
                       <span className="text-xs font-semibold truncate w-full">{d.name}</span>
                       <span className={`text-[10px] ${isSelected ? 'text-slate-900' : 'text-zinc-400'}`}>
-                        {d.variants ? 'Çeşit & ölçü' : 'Ölçü seç'}
+                        {d.kind === 'powder' ? 'Shake ekranı' : d.variants ? 'Çeşit & ölçü' : 'Ölçü seç'}
                       </span>
                     </button>
                   );
@@ -2081,7 +2389,7 @@ export const FoodLogger: React.FC<Props> = ({
             </div>
           )}
 
-          {/* 9. KAYITLI ÜRÜNLER VE KAYITLI ÖĞÜNLER */}
+          {/* 3. KAYITLI ÜRÜNLER VE KAYITLI ÖĞÜNLER */}
           {mode === 'quick' && (
             <div className="space-y-3">
               {emptySavedMealsNotice.length > 0 && (
@@ -2149,11 +2457,7 @@ export const FoodLogger: React.FC<Props> = ({
                     ))}
                   </div>
                   <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setEditingCustomProd(null)}
-                      className="flex-1 py-2 bg-zinc-800 rounded-xl"
-                    >
+                    <button type="button" onClick={() => setEditingCustomProd(null)} className="flex-1 py-2 bg-zinc-800 rounded-xl">
                       Vazgeç
                     </button>
                     <button
@@ -2193,11 +2497,7 @@ export const FoodLogger: React.FC<Props> = ({
                         className="accent-rose-400"
                       />
                     )}
-                    <button
-                      type="button"
-                      onClick={() => openItemForEditingOrFlow(draft)}
-                      className="flex-1 text-left min-w-0"
-                    >
+                    <button type="button" onClick={() => openItemForEditingOrFlow(draft)} className="flex-1 text-left min-w-0">
                       <div className="text-sm font-semibold text-white truncate">
                         {cleanFoodName(cp.name)} {isAuto && <span className="text-[10px] text-zinc-400">(oto)</span>}
                       </div>
@@ -2280,9 +2580,9 @@ export const FoodLogger: React.FC<Props> = ({
                               else addToBasketWithCheck(it);
                             }
                           }}
-                          className="px-3 py-1.5 bg-emerald-400 disabled:opacity-40 text-black font-bold rounded-xl"
+                          className="px-2.5 py-1.5 bg-emerald-400 disabled:opacity-40 text-black font-bold rounded-xl"
                         >
-                          Ekle
+                          Öğünü ekle
                         </button>
                       </div>
                     </div>
@@ -2291,11 +2591,7 @@ export const FoodLogger: React.FC<Props> = ({
                       <div className="px-3 py-2 bg-rose-950/40 border-t border-rose-800 flex items-center justify-between gap-2">
                         <span className="text-rose-200 font-semibold">Bu kayıtlı öğünü silmek istiyor musun?</span>
                         <div className="flex gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => setConfirmDeleteTemplateId(null)}
-                            className="px-2.5 py-1 bg-zinc-800 rounded-lg"
-                          >
+                          <button type="button" onClick={() => setConfirmDeleteTemplateId(null)} className="px-2.5 py-1 bg-zinc-800 rounded-lg">
                             İptal
                           </button>
                           <button
@@ -2332,67 +2628,69 @@ export const FoodLogger: React.FC<Props> = ({
                           <div className="text-zinc-400 text-[11px]">Bu öğünde kayıtlı ürün yok.</div>
                         ) : (
                           items.map((it, idx) => (
-                            <div
-                              key={it.id}
-                              className="bg-zinc-900 border border-zinc-800 rounded-xl p-2.5 space-y-1.5"
-                            >
+                            <div key={it.id} className="bg-zinc-900 border border-zinc-800 rounded-xl p-2.5 space-y-1.5">
                               <div className="flex items-center justify-between gap-2">
                                 <span className="font-semibold text-white truncate">{it.name}</span>
                                 <span className="text-emerald-400 font-bold shrink-0">
                                   {formatPortion(it.quantity, it.unitName, it.grams, false)} • {it.kcal} kcal
                                 </span>
                               </div>
-                              {isEditingTpl && (
-                                <div className="flex items-center gap-1.5 pt-1">
-                                  <input
-                                    type="number"
-                                    min="0.5"
-                                    step={it.unitName === 'gram' ? '5' : '0.5'}
-                                    value={it.quantity}
-                                    onChange={(e) => {
-                                      const nextQty = Math.max(0.5, Number(e.target.value) || 1);
-                                      setTemplateDrafts((prev) => ({
-                                        ...prev,
-                                        [sm.id]: prev[sm.id].map((x, i) =>
-                                          i === idx ? computeBasketItem({ ...x, quantity: nextQty }) : x
-                                        )
-                                      }));
-                                    }}
-                                    className="w-20 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-white font-bold"
-                                  />
-                                  <select
-                                    value={it.unitName}
-                                    onChange={(e) => {
-                                      const nextUnit = e.target.value;
-                                      setTemplateDrafts((prev) => ({
-                                        ...prev,
-                                        [sm.id]: prev[sm.id].map((x, i) =>
-                                          i === idx ? computeBasketItem({ ...x, unitName: nextUnit }) : x
-                                        )
-                                      }));
-                                    }}
-                                    className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-white"
-                                  >
-                                    {it.units.map((u) => (
-                                      <option key={u.name} value={u.name}>
-                                        {u.name}
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setTemplateDrafts((prev) => ({
-                                        ...prev,
-                                        [sm.id]: prev[sm.id].filter((_, i) => i !== idx)
-                                      }))
-                                    }
-                                    className="p-1.5 bg-rose-950/60 text-rose-300 rounded-lg"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              )}
+                              <div className="flex items-center gap-1.5 pt-1">
+                                <input
+                                  type="number"
+                                  min="0.5"
+                                  step={it.unitName === 'gram' ? '5' : '0.5'}
+                                  value={it.quantity}
+                                  onChange={(e) => {
+                                    const nextQty = Math.max(0.5, Number(e.target.value) || 1);
+                                    setTemplateDrafts((prev) => ({
+                                      ...prev,
+                                      [sm.id]: prev[sm.id].map((x, i) =>
+                                        i === idx ? computeBasketItem({ ...x, quantity: nextQty }) : x
+                                      )
+                                    }));
+                                  }}
+                                  className="w-16 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-white font-bold"
+                                />
+                                <select
+                                  value={it.unitName}
+                                  onChange={(e) => {
+                                    const nextUnit = e.target.value;
+                                    setTemplateDrafts((prev) => ({
+                                      ...prev,
+                                      [sm.id]: prev[sm.id].map((x, i) =>
+                                        i === idx ? computeBasketItem({ ...x, unitName: nextUnit }) : x
+                                      )
+                                    }));
+                                  }}
+                                  className="flex-1 bg-zinc-950 border border-zinc-800 rounded-lg px-2 py-1 text-white"
+                                >
+                                  {it.units.map((u) => (
+                                    <option key={u.name} value={u.name}>
+                                      {u.name}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  onClick={() => addToBasketWithCheck(it)}
+                                  className="px-2.5 py-1 bg-emerald-400 text-black font-bold rounded-lg"
+                                >
+                                  Ekle
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setTemplateDrafts((prev) => ({
+                                      ...prev,
+                                      [sm.id]: prev[sm.id].filter((_, i) => i !== idx)
+                                    }))
+                                  }
+                                  className="p-1.5 bg-rose-950/60 text-rose-300 rounded-lg"
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
                             </div>
                           ))
                         )}
@@ -2432,11 +2730,7 @@ export const FoodLogger: React.FC<Props> = ({
                             )}
 
                             <div className="flex gap-2">
-                              <button
-                                type="button"
-                                onClick={() => setEditingTemplateId(null)}
-                                className="flex-1 py-2 bg-zinc-800 rounded-xl"
-                              >
+                              <button type="button" onClick={() => setEditingTemplateId(null)} className="flex-1 py-2 bg-zinc-800 rounded-xl">
                                 Vazgeç
                               </button>
                               <button
@@ -2444,7 +2738,7 @@ export const FoodLogger: React.FC<Props> = ({
                                 onClick={() => void saveTemplateEdits(sm)}
                                 className="flex-1 py-2 bg-emerald-400 text-black font-bold rounded-xl"
                               >
-                                Değişiklikleri Kaydet
+                                Kaydet
                               </button>
                             </div>
                           </div>

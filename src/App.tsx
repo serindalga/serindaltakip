@@ -85,9 +85,43 @@ function isSnackMeal(mealName: string): boolean {
   );
 }
 
+function isMisplacedFoodInLiquid(liq: LiquidLogEntry): boolean {
+  const n = (liq.name || '').toLowerCase();
+  const isPowder =
+    n.includes('protein tozu') ||
+    n.includes('whey') ||
+    n.includes('high pro') ||
+    n.includes('shake') ||
+    n.includes('toz içecek') ||
+    n.includes('cream of rice') ||
+    n.includes('rice of cream');
+  if (isPowder) return true;
+  return (
+    n.includes('sütlaç') ||
+    n.includes('sutlac') ||
+    n.includes('pilav') ||
+    n.includes('tavuk') ||
+    n.includes('köfte') ||
+    n.includes('omlet') ||
+    n.includes('kek') ||
+    n.includes('pasta') ||
+    n.includes('çikolata') ||
+    n.includes('bisküvi')
+  );
+}
+
 function isStandaloneDrinkLog(item: FoodLogEntry): boolean {
   const n = (item.name || '').toLowerCase();
-  if (n.includes('protein tozu') || n.includes('whey') || n.includes('high pro') || n.includes('yulaf')) {
+  if (
+    n.includes('protein tozu') ||
+    n.includes('whey') ||
+    n.includes('high pro') ||
+    n.includes('shake') ||
+    n.includes('toz içecek') ||
+    n.includes('cream of rice') ||
+    n.includes('rice of cream') ||
+    n.includes('yulaf')
+  ) {
     return false;
   }
   if (item.isLiquid) return true;
@@ -107,7 +141,6 @@ function isStandaloneDrinkLog(item: FoodLogEntry): boolean {
     n.includes('siyah cay') ||
     n.includes('yeşil çay') ||
     n.includes('yesil cay') ||
-    n.includes('bitki çayı') ||
     n.includes('maden suyu') ||
     n.includes('şalgam') ||
     n.includes('salgam') ||
@@ -380,6 +413,10 @@ export default function App() {
     () => localStorage.getItem('makrotakip_reduce_motion') === '1'
   );
 
+  // 2. Yanlışlıkla 100g alınan eski kayıtları listele, onayla düzelt
+  const [suspect100gLogs, setSuspect100gLogs] = useState<FoodLogEntry[]>([]);
+  const [suspectModalOpen, setSuspectModalOpen] = useState(false);
+
   const [aiReviewOpen, setAiReviewOpen] = useState(false);
   const [aiReviewLoading, setAiReviewLoading] = useState(false);
   const [aiReviewItems, setAiReviewItems] = useState<SevenDayReviewItem[]>([]);
@@ -414,10 +451,11 @@ export default function App() {
       dbAny.getBodyMetrics ? dbAny.getBodyMetrics() : Promise.resolve([])
     ]);
 
-    // 1. Yinelenmiş migrasyon kayıtlarını temizle (yenilemede tekrar eklenmeyi durdurur)
+    // 1. Yinelenmiş migrasyonları ve içecek listesine yanlış düşen yemek/toz kayıtlarını temizle
     const currentLiquidsRaw: LiquidLogEntry[] = liquids || [];
     const seenMigIds = new Set<string>();
     const dedupedLiquids: LiquidLogEntry[] = [];
+    let removedMisplaced = false;
     for (const l of currentLiquidsRaw) {
       if (l.id.startsWith('mig_')) {
         if (seenMigIds.has(l.id)) {
@@ -426,13 +464,18 @@ export default function App() {
         }
         seenMigIds.add(l.id);
       }
+      if (isMisplacedFoodInLiquid(l)) {
+        await dbService.deleteLiquidLog(l.id);
+        removedMisplaced = true;
+        continue;
+      }
       dedupedLiquids.push(l);
     }
 
-    // 2. Yanlışlıkla yemek/atıştırmalık bölümüne düşen içecekleri kayıpsız sıvı listesine taşı
+    // 2. Yanlışlıkla yemek bölümüne düşen içecekleri sıvı listesine taşı
     const rawFoods: FoodLogEntry[] = foods || [];
     const migratedDrinks = rawFoods.filter((f) => isStandaloneDrinkLog(f));
-    let didMigrate = false;
+    let didMigrate = removedMisplaced;
     for (const df of migratedDrinks) {
       didMigrate = true;
       const migId = `mig_${df.id}`;
@@ -465,20 +508,32 @@ export default function App() {
       didMigrate ? dbService.getLiquidLogsByDate(selectedDate) : Promise.resolve(dedupedLiquids)
     ]);
 
+    // 2. Yanlışlıkla 100g alınan ölçekli eski kayıtları tespit et
+    const allF: FoodLogEntry[] = allFoods || [];
+    const suspects = allF.filter((f) => {
+      const n = (f.name || '').toLowerCase();
+      const isScalable =
+        n.includes('protein tozu') ||
+        n.includes('whey') ||
+        n.includes('high pro') ||
+        n.includes('cream of rice') ||
+        n.includes('rice of cream');
+      return isScalable && Math.round(f.grams || 0) === 100 && !n.includes('ölçek');
+    });
+    setSuspect100gLogs(suspects);
+
     setFoodLogs(finalFoods || []);
     setLiquidLogs(finalLiquids || []);
     setProfile(prof);
     setWorkouts(wouts || []);
-    setAllFoodLogs(allFoods || []);
+    setAllFoodLogs(allF);
     setAllWorkouts(allWouts || []);
     setBodyMetrics(metrics || []);
 
     const prefix = selectedDate.slice(0, 7);
     setMonthFoodDays(
       new Set(
-        (allFoods || [])
-          .filter((x: FoodLogEntry) => String(x.date || '').startsWith(prefix))
-          .map((x: FoodLogEntry) => x.date)
+        allF.filter((x: FoodLogEntry) => String(x.date || '').startsWith(prefix)).map((x: FoodLogEntry) => x.date)
       )
     );
     setMonthWorkoutDays(
@@ -504,7 +559,6 @@ export default function App() {
   const consumedCarbs = Math.round((foodLogs.reduce((s, x) => s + x.carbs, 0) + liquidCarbs) * 10) / 10;
   const consumedFat = Math.round((foodLogs.reduce((s, x) => s + x.fat, 0) + liquidFat) * 10) / 10;
 
-  // 8. "Yakılan" yalnızca eklenen antrenmanların toplamı
   const baseTdee = calculateBaseTdee(profile);
   const workoutKcal = Math.round(workouts.reduce((s, w) => s + w.estimatedCalories, 0));
   const stats = calculateTdeeStats(profile);
@@ -703,6 +757,23 @@ export default function App() {
       customMl: String(vol),
       per100ml
     });
+  }
+
+  async function fixSuspect100gLog(entry: FoodLogEntry) {
+    const n = (entry.name || '').toLowerCase();
+    const isCor = n.includes('cream of rice') || n.includes('rice of cream');
+    const targetGrams = isCor ? 50 : 30;
+    const ratio = targetGrams / 100;
+    await dbService.addFoodLog({
+      ...entry,
+      grams: targetGrams,
+      kcal: Math.round((entry.kcal || 0) * ratio),
+      protein: Number(((entry.protein || 0) * ratio).toFixed(1)),
+      carbs: Number(((entry.carbs || 0) * ratio).toFixed(1)),
+      fat: Number(((entry.fat || 0) * ratio).toFixed(1)),
+      name: `${entry.name.split(' — ')[0]} — 1 ölçek (${targetGrams} g) [tahmini]`
+    });
+    await refreshAll();
   }
 
   async function runSevenDayAiReview() {
@@ -958,6 +1029,21 @@ export default function App() {
       <main className="flex-1 p-4 pb-28 space-y-4 min-w-0">
         {tab === 'diary' && (
           <>
+            {suspect100gLogs.length > 0 && (
+              <div className="bg-amber-950/50 border border-amber-600/60 rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs">
+                <span className="text-amber-200">
+                  <strong>{suspect100gLogs.length}</strong> eski ölçekli kayıt 100g görünüyor.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setSuspectModalOpen(true)}
+                  className="px-3 py-1.5 bg-amber-400 text-black font-bold rounded-xl shrink-0"
+                >
+                  İncele
+                </button>
+              </div>
+            )}
+
             <section className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 space-y-3">
               <CalorieHeroRing
                 consumedKcal={consumedKcal}
@@ -1275,6 +1361,39 @@ export default function App() {
           </div>
         )}
       </main>
+
+      {suspectModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 w-full max-w-sm max-h-[80vh] overflow-y-auto space-y-3 text-xs">
+            <div className="flex items-center justify-between">
+              <h3 className="font-bold text-sm text-amber-300">100g Alınan Eski Kayıtlar</h3>
+              <button type="button" onClick={() => setSuspectModalOpen(false)} className="p-1 bg-zinc-800 rounded-full">
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            {suspect100gLogs.map((s) => {
+              const targetG = (s.name || '').toLowerCase().includes('rice') ? 50 : 30;
+              return (
+                <div key={s.id} className="bg-zinc-950 border border-zinc-800 rounded-2xl p-3 flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-white truncate">{s.name}</div>
+                    <div className="text-zinc-400">
+                      {s.date} • {s.kcal} kcal
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void fixSuspect100gLog(s)}
+                    className="px-3 py-1.5 bg-amber-400 text-black font-bold rounded-xl shrink-0"
+                  >
+                    {targetG}g Yap
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {aiReviewOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-end justify-center">
