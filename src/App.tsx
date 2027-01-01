@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   Plus,
   Droplets,
   Utensils,
@@ -74,6 +75,27 @@ function isSnackMeal(mealName: string): boolean {
   );
 }
 
+function isDrinkLog(item: FoodLogEntry): boolean {
+  if (item.isLiquid) return true;
+  const n = (item.name || '').toLowerCase();
+  return (
+    n.includes('limonata') ||
+    n.includes('kola') ||
+    n.includes('ayran') ||
+    n.includes('kefir') ||
+    n.includes('kahve') ||
+    n.includes('çay') ||
+    n.includes('cay') ||
+    n.includes('soda') ||
+    n.includes('maden suyu') ||
+    n.includes('şalgam') ||
+    n.includes('salgam') ||
+    n.includes('su —') ||
+    n.includes('süt') ||
+    n.includes('sut')
+  );
+}
+
 function mealKeyFromName(name: string): string {
   return (name || '').trim().toLowerCase().replace(/\s+/g, '_');
 }
@@ -88,6 +110,32 @@ interface SevenDayReviewItem {
   good: string;
   advice: string;
 }
+
+interface AggregatedDrinkRow {
+  key: string;
+  name: string;
+  isWater: boolean;
+  totalVolumeMl: number;
+  totalKcal: number;
+  totalProtein: number;
+  totalCarbs: number;
+  totalFat: number;
+  lastTimestamp: number;
+  sourceIds: string[];
+  isFoodLog: boolean;
+  sample: LiquidLogEntry | FoodLogEntry;
+}
+
+const DRINK_EDIT_UNITS = [
+  { name: 'shot', ml: 30 },
+  { name: 'fincan', ml: 70 },
+  { name: 'çay bardağı', ml: 100 },
+  { name: 'su bardağı', ml: 200 },
+  { name: 'kutu', ml: 330 },
+  { name: 'küçük şişe', ml: 500 },
+  { name: 'büyük şişe', ml: 1000 },
+  { name: 'ml', ml: 1 }
+];
 
 const CalorieHeroRing: React.FC<{
   consumedKcal: number;
@@ -146,11 +194,11 @@ const CalorieHeroRing: React.FC<{
             />
           </svg>
           <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2">
-            <div className={`text-xl font-black leading-tight ${over ? 'text-rose-400' : 'text-white'}`}>
+            <div className={`text-xl font-black leading-tight ${over ? 'text-rose-400' : 'text-emerald-400'}`}>
               {over ? `+${Math.abs(diff)}` : `-${diff}`}
             </div>
             <div className="text-[10px] font-semibold text-zinc-300 mt-0.5">{over ? 'aşıldı' : 'kalan'}</div>
-            <div className="text-[10px] text-emerald-400 font-semibold mt-0.5">
+            <div className="text-[10px] text-sky-400 font-semibold mt-0.5">
               Su %{waterPct} • {Math.round(ratio * 100)}%
             </div>
           </div>
@@ -162,20 +210,20 @@ const CalorieHeroRing: React.FC<{
       </div>
 
       <div className="grid grid-cols-3 gap-2 text-[11px]">
-        <div className="bg-zinc-950/90 border border-zinc-800 rounded-2xl p-2 text-center">
-          <div className="text-emerald-400 font-bold">Protein</div>
+        <div className="bg-zinc-950/90 border border-purple-500/30 rounded-2xl p-2 text-center">
+          <div className="text-purple-400 font-bold">Protein</div>
           <div className="text-white font-semibold">
             {proteinG} / {proteinTargetG}g
           </div>
         </div>
-        <div className="bg-zinc-950/90 border border-zinc-800 rounded-2xl p-2 text-center">
-          <div className="text-zinc-300 font-bold">Karb</div>
+        <div className="bg-zinc-950/90 border border-amber-500/30 rounded-2xl p-2 text-center">
+          <div className="text-amber-400 font-bold">Karb</div>
           <div className="text-white font-semibold">
             {carbsG} / {carbsTargetG}g
           </div>
         </div>
-        <div className="bg-zinc-950/90 border border-zinc-800 rounded-2xl p-2 text-center">
-          <div className="text-zinc-300 font-bold">Yağ</div>
+        <div className="bg-zinc-950/90 border border-pink-500/30 rounded-2xl p-2 text-center">
+          <div className="text-pink-400 font-bold">Yağ</div>
           <div className="text-white font-semibold">
             {fatG} / {fatTargetG}g
           </div>
@@ -227,8 +275,7 @@ const SwipeableFoodRow: React.FC<{
         <div className="min-w-0 flex-1">
           <div className="font-medium text-xs text-white truncate">{item.name}</div>
           <div className="text-[11px] text-zinc-400">
-            {item.grams}
-            {item.isLiquid ? 'ml' : 'g'} • <strong className="text-emerald-400">{item.kcal} kcal</strong>
+            {item.grams}g • <strong className="text-emerald-400">{item.kcal} kcal</strong>
           </div>
         </div>
         <div className="flex items-center gap-1 shrink-0 text-[11px]">
@@ -273,18 +320,29 @@ export default function App() {
 
   const [openMealId, setOpenMealId] = useState<string | null>(null);
   const [snacksOpen, setSnacksOpen] = useState(true);
-  const [drinksListOpen, setDrinksListOpen] = useState(true);
+  const [drinksListOpen, setDrinksListOpen] = useState(false);
 
   const [loggerTarget, setLoggerTarget] = useState<{
     mealId: string;
     mealName: MealType;
-    initialMode?: 'search' | 'drinks' | 'ai_search' | 'photo' | 'label' | 'quick';
+    initialMode?: 'search' | 'drinks' | 'quick';
   } | null>(null);
   const [editingEntry, setEditingEntry] = useState<{ entry: FoodLogEntry; draft: BasketItem; manual: boolean } | null>(
     null
   );
-  const [editingLiquid, setEditingLiquid] = useState<LiquidLogEntry | null>(null);
-  const [deletedUndo, setDeletedUndo] = useState<FoodLogEntry | null>(null);
+  const [editingDrinkModal, setEditingDrinkModal] = useState<{
+    row: AggregatedDrinkRow;
+    name: string;
+    unitName: string;
+    count: number;
+    per100ml: { kcal: number; protein: number; carbs: number; fat: number };
+  } | null>(null);
+
+  const [deletedUndo, setDeletedUndo] = useState<
+    | { kind: 'food'; item: FoodLogEntry }
+    | { kind: 'liquid'; item: LiquidLogEntry }
+    | null
+  >(null);
   const [movingEntry, setMovingEntry] = useState<FoodLogEntry | null>(null);
   const [targetMealId, setTargetMealId] = useState('');
   const [targetMealName, setTargetMealName] = useState<MealType>('Öğün 1');
@@ -330,9 +388,39 @@ export default function App() {
       dbAny.getAllWorkouts ? dbAny.getAllWorkouts() : dbService.getWorkoutsByDate(selectedDate),
       dbAny.getBodyMetrics ? dbAny.getBodyMetrics() : Promise.resolve([])
     ]);
+
+    const rawFoods: FoodLogEntry[] = foods || [];
+    const migratedDrinks = rawFoods.filter((f) => isDrinkLog(f));
+    if (migratedDrinks.length > 0) {
+      for (const df of migratedDrinks) {
+        const cleanName = (df.name || 'İçecek').split(' — ')[0].trim() || 'İçecek';
+        const isWater = cleanName.toLowerCase() === 'su';
+        await dbService.addLiquidLog({
+          id: `mig_${df.id}`,
+          date: df.date,
+          type: isWater ? 'water' : 'other',
+          name: cleanName,
+          volumeMl: df.volumeMl || df.grams || 200,
+          kcal: df.kcal || 0,
+          protein: df.protein || 0,
+          carbs: df.carbs || 0,
+          fat: df.fat || 0,
+          timestamp: df.timestamp || Date.now()
+        });
+        await dbService.deleteFoodLog(df.id);
+      }
+      const [refreshedFoods, refreshedLiquids] = await Promise.all([
+        dbService.getFoodLogsByDate(selectedDate),
+        dbService.getLiquidLogsByDate(selectedDate)
+      ]);
+      setFoodLogs(refreshedFoods || []);
+      setLiquidLogs(refreshedLiquids || []);
+    } else {
+      setFoodLogs(rawFoods);
+      setLiquidLogs(liquids || []);
+    }
+
     setProfile(prof);
-    setFoodLogs(foods || []);
-    setLiquidLogs(liquids || []);
     setWorkouts(wouts || []);
     setAllFoodLogs(allFoods || []);
     setAllWorkouts(allWouts || []);
@@ -355,22 +443,25 @@ export default function App() {
     );
   }
 
-  const consumedKcal = Math.round(foodLogs.reduce((s, x) => s + x.kcal, 0));
-  const consumedProtein = Math.round(foodLogs.reduce((s, x) => s + x.protein, 0) * 10) / 10;
-  const consumedCarbs = Math.round(foodLogs.reduce((s, x) => s + x.carbs, 0) * 10) / 10;
-  const consumedFat = Math.round(foodLogs.reduce((s, x) => s + x.fat, 0) * 10) / 10;
+  const waterMl = liquidLogs.filter((l) => l.type === 'water').reduce((s, x) => s + x.volumeMl, 0);
+  const otherLiquidMl = liquidLogs.filter((l) => l.type === 'other').reduce((s, x) => s + x.volumeMl, 0);
+  const totalLiquidMl = waterMl + otherLiquidMl;
+
+  const liquidKcal = liquidLogs.reduce((s, x) => s + (x.kcal || 0), 0);
+  const liquidProtein = liquidLogs.reduce((s, x) => s + (x.protein || 0), 0);
+  const liquidCarbs = liquidLogs.reduce((s, x) => s + (x.carbs || 0), 0);
+  const liquidFat = liquidLogs.reduce((s, x) => s + (x.fat || 0), 0);
+
+  const consumedKcal = Math.round(foodLogs.reduce((s, x) => s + x.kcal, 0) + liquidKcal);
+  const consumedProtein = Math.round((foodLogs.reduce((s, x) => s + x.protein, 0) + liquidProtein) * 10) / 10;
+  const consumedCarbs = Math.round((foodLogs.reduce((s, x) => s + x.carbs, 0) + liquidCarbs) * 10) / 10;
+  const consumedFat = Math.round((foodLogs.reduce((s, x) => s + x.fat, 0) + liquidFat) * 10) / 10;
 
   const baseTdee = calculateBaseTdee(profile);
   const workoutKcal = Math.round(workouts.reduce((s, w) => s + w.estimatedCalories, 0));
   const totalBurnedKcal = baseTdee + workoutKcal;
   const stats = calculateTdeeStats(profile);
   const targetKcal = profile.customCalorieTarget || totalBurnedKcal;
-
-  const waterMl = liquidLogs.filter((l) => l.type === 'water').reduce((s, x) => s + x.volumeMl, 0);
-  const panelOtherMl = liquidLogs.filter((l) => l.type === 'other').reduce((s, x) => s + x.volumeMl, 0);
-  const mealLiquidMl = foodLogs.filter((f) => f.isLiquid).reduce((s, x) => s + (x.volumeMl || x.grams || 0), 0);
-  const otherLiquidMl = panelOtherMl + mealLiquidMl;
-  const totalLiquidMl = waterMl + otherLiquidMl;
 
   const waterGoalMl = Math.max(500, (profile.waterGoalLiters || 3) * 1000);
   const bucketFillPct = Math.min(100, Math.round((waterMl / waterGoalMl) * 100));
@@ -433,7 +524,7 @@ export default function App() {
 
   async function addWater(ml: number) {
     if (!ml) return;
-    await dbService.addLiquidLog({
+    const newEntry: LiquidLogEntry = {
       id: crypto.randomUUID(),
       date: selectedDate,
       type: 'water',
@@ -444,7 +535,11 @@ export default function App() {
       carbs: 0,
       fat: 0,
       timestamp: Date.now()
-    });
+    };
+    await dbService.addLiquidLog(newEntry);
+    setDeletedUndo({ kind: 'liquid', item: newEntry });
+    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+    undoTimerRef.current = window.setTimeout(() => setDeletedUndo(null), 5000);
     if (!reduceMotion) {
       setWaterWave(true);
       window.setTimeout(() => setWaterWave(false), 900);
@@ -474,9 +569,11 @@ export default function App() {
   async function deleteFoodWithUndo(id: string) {
     const target = foodLogs.find((f) => f.id === id) || null;
     await dbService.deleteFoodLog(id);
-    setDeletedUndo(target);
-    if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
-    undoTimerRef.current = window.setTimeout(() => setDeletedUndo(null), 5000);
+    if (target) {
+      setDeletedUndo({ kind: 'food', item: target });
+      if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
+      undoTimerRef.current = window.setTimeout(() => setDeletedUndo(null), 5000);
+    }
     await refreshAll();
   }
 
@@ -493,6 +590,62 @@ export default function App() {
       isLiquid: entry.isLiquid
     });
     setEditingEntry({ entry, draft, manual: false });
+  }
+
+  const aggregatedDrinks: AggregatedDrinkRow[] = (() => {
+    const map = new Map<string, AggregatedDrinkRow>();
+    const sorted = [...liquidLogs].sort((a, b) => b.timestamp - a.timestamp);
+    for (const l of sorted) {
+      const isWater = l.type === 'water' || (l.name || '').trim().toLowerCase() === 'su';
+      const key = isWater ? '__water__' : (l.name || 'İçecek').trim().toLowerCase();
+      const existing = map.get(key);
+      if (existing) {
+        existing.totalVolumeMl += l.volumeMl || 0;
+        existing.totalKcal += l.kcal || 0;
+        existing.totalProtein = Number((existing.totalProtein + (l.protein || 0)).toFixed(1));
+        existing.totalCarbs = Number((existing.totalCarbs + (l.carbs || 0)).toFixed(1));
+        existing.totalFat = Number((existing.totalFat + (l.fat || 0)).toFixed(1));
+        existing.lastTimestamp = Math.max(existing.lastTimestamp, l.timestamp);
+        existing.sourceIds.push(l.id);
+      } else {
+        map.set(key, {
+          key,
+          name: isWater ? 'Su' : l.name || 'İçecek',
+          isWater,
+          totalVolumeMl: l.volumeMl || 0,
+          totalKcal: Math.round(l.kcal || 0),
+          totalProtein: Number((l.protein || 0).toFixed(1)),
+          totalCarbs: Number((l.carbs || 0).toFixed(1)),
+          totalFat: Number((l.fat || 0).toFixed(1)),
+          lastTimestamp: l.timestamp,
+          sourceIds: [l.id],
+          isFoodLog: false,
+          sample: l
+        });
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => {
+      if (a.isWater) return -1;
+      if (b.isWater) return 1;
+      return b.lastTimestamp - a.lastTimestamp;
+    });
+  })();
+
+  function openDrinkEditor(row: AggregatedDrinkRow) {
+    const vol = Math.max(1, row.totalVolumeMl || 200);
+    const ratio = 100 / vol;
+    setEditingDrinkModal({
+      row,
+      name: row.name,
+      unitName: row.isWater ? 'ml' : 'su bardağı',
+      count: row.isWater ? vol : 1,
+      per100ml: {
+        kcal: row.totalKcal * ratio,
+        protein: row.totalProtein * ratio,
+        carbs: row.totalCarbs * ratio,
+        fat: row.totalFat * ratio
+      }
+    });
   }
 
   async function runSevenDayAiReview() {
@@ -514,13 +667,8 @@ export default function App() {
     const avgCarb7 = hasFood ? Number((foods7.reduce((s, f) => s + f.carbs, 0) / 7).toFixed(1)) : null;
     const avgFat7 = hasFood ? Number((foods7.reduce((s, f) => s + f.fat, 0) / 7).toFixed(1)) : null;
 
-    const liquidFromFoods = foods7
-      .filter((f) => f.isLiquid)
-      .reduce((s, f) => s + (f.volumeMl || f.grams || 0), 0);
-    const hasLiquid = liquidFromFoods > 0 || (selectedDate === todayStr && totalLiquidMl > 0);
-    const avgLiquidMl = hasLiquid
-      ? Math.round((liquidFromFoods + (selectedDate === todayStr ? totalLiquidMl : 0)) / 7)
-      : null;
+    const hasLiquid = selectedDate === todayStr && totalLiquidMl > 0;
+    const avgLiquidMl = hasLiquid ? Math.round(totalLiquidMl / 7) : null;
 
     const hasWorkout = wouts7.length > 0;
     const workoutCal7 = Math.round(wouts7.reduce((s, w) => s + w.estimatedCalories, 0));
@@ -623,29 +771,6 @@ export default function App() {
   const daysInSelectedMonth = new Date(Number(selYear), Number(selMonth), 0).getDate();
   const firstWeekday = (new Date(Number(selYear), Number(selMonth) - 1, 1).getDay() + 6) % 7;
 
-  const todayLiquids = [
-    ...liquidLogs.map((l) => ({
-      id: l.id,
-      name: l.name || (l.type === 'water' ? 'Su' : 'İçecek'),
-      volumeMl: l.volumeMl,
-      kcal: l.kcal,
-      timestamp: l.timestamp,
-      raw: l,
-      isFoodLog: false as const
-    })),
-    ...foodLogs
-      .filter((f) => f.isLiquid)
-      .map((f) => ({
-        id: f.id,
-        name: f.name,
-        volumeMl: f.volumeMl || f.grams || 0,
-        kcal: f.kcal,
-        timestamp: f.timestamp,
-        raw: f,
-        isFoodLog: true as const
-      }))
-  ].sort((a, b) => b.timestamp - a.timestamp);
-
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col max-w-md mx-auto overflow-x-hidden">
       <header className="pt-safe px-4 pb-3 bg-zinc-900/95 border-b border-zinc-800 sticky top-0 z-20 space-y-2">
@@ -740,7 +865,7 @@ export default function App() {
                     <span>{i + 1}</span>
                     <span className="flex gap-0.5 h-1.5 items-center">
                       {hasFood && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
-                      {hasWorkout && <span className="w-1.5 h-1.5 rounded-full bg-zinc-400" />}
+                      {hasWorkout && <span className="w-1.5 h-1.5 rounded-full bg-sky-400" />}
                     </span>
                   </button>
                 );
@@ -752,7 +877,7 @@ export default function App() {
 
       {celebrationMsg && (
         <div className="fixed top-20 inset-x-0 z-40 flex justify-center pointer-events-none px-4">
-          <div className="bg-emerald-950/95 border border-emerald-400 text-emerald-200 px-4 py-2 rounded-2xl text-xs font-bold shadow-lg">
+          <div className="bg-sky-950/95 border border-sky-400 text-sky-200 px-4 py-2 rounded-2xl text-xs font-bold shadow-lg">
             {celebrationMsg}
           </div>
         </div>
@@ -760,16 +885,24 @@ export default function App() {
 
       {deletedUndo && (
         <div className="fixed bottom-24 inset-x-4 max-w-md mx-auto z-40 bg-zinc-900 border border-zinc-700 rounded-2xl px-4 py-2.5 flex items-center justify-between text-xs shadow-lg">
-          <span className="text-zinc-200 truncate">&quot;{deletedUndo.name}&quot; silindi.</span>
+          <span className="text-zinc-200 truncate">
+            {deletedUndo.kind === 'liquid'
+              ? `"${deletedUndo.item.name}" (${deletedUndo.item.volumeMl}ml) eklendi.`
+              : `"${deletedUndo.item.name}" silindi.`}
+          </span>
           <button
             type="button"
             onClick={async () => {
-              await dbService.addFoodLog(deletedUndo);
+              if (deletedUndo.kind === 'food') {
+                await dbService.addFoodLog(deletedUndo.item);
+              } else {
+                await dbService.deleteLiquidLog(deletedUndo.item.id);
+              }
               setDeletedUndo(null);
               if (undoTimerRef.current) window.clearTimeout(undoTimerRef.current);
               await refreshAll();
             }}
-            className="text-emerald-400 font-bold flex items-center gap-1 shrink-0 ml-2"
+            className="text-sky-400 font-bold flex items-center gap-1 shrink-0 ml-2"
           >
             <RotateCcw className="w-3.5 h-3.5" /> Geri al
           </button>
@@ -814,9 +947,9 @@ export default function App() {
             <section className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 space-y-3">
               <div className="flex items-center justify-between gap-3">
                 <div className="relative w-12 h-14 shrink-0">
-                  <div className="w-full h-full rounded-b-2xl border-2 border-emerald-400/70 bg-zinc-950 overflow-hidden relative flex items-end">
+                  <div className="w-full h-full rounded-b-2xl border-2 border-sky-400/80 bg-zinc-950 overflow-hidden relative flex items-end">
                     <div
-                      className={`w-full ${reduceMotion ? '' : 'transition-all duration-700'} bg-emerald-400/75 ${
+                      className={`w-full ${reduceMotion ? '' : 'transition-all duration-700'} bg-sky-400/80 ${
                         waterWave ? 'animate-pulse' : ''
                       }`}
                       style={{ height: `${bucketFillPct}%` }}
@@ -825,7 +958,7 @@ export default function App() {
                 </div>
                 <div className="flex-1 min-w-0 text-xs space-y-0.5">
                   <div className="flex items-center gap-1.5 font-bold text-white">
-                    <Droplets className="w-4 h-4 text-emerald-400 shrink-0" /> Su: {(waterMl / 1000).toFixed(2)} /{' '}
+                    <Droplets className="w-4 h-4 text-sky-400 shrink-0" /> Su: {(waterMl / 1000).toFixed(2)} /{' '}
                     {profile.waterGoalLiters} L
                   </div>
                   <div className="text-zinc-400">
@@ -835,7 +968,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setLoggerTarget({ mealId: 'meal_drink', mealName: 'Öğün 1', initialMode: 'drinks' })}
-                  className="px-3 py-2 bg-emerald-400 text-black rounded-2xl text-xs font-bold flex items-center gap-1 shrink-0"
+                  className="px-3 py-2 bg-sky-400 text-slate-950 rounded-2xl text-xs font-bold flex items-center gap-1 shrink-0"
                 >
                   <Search className="w-3.5 h-3.5" /> İçecek Ara
                 </button>
@@ -845,14 +978,14 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => void addWater(200)}
-                  className="py-2 bg-zinc-950 border border-zinc-800 text-emerald-300 rounded-xl font-bold"
+                  className="py-2 bg-zinc-950 border border-sky-500/30 text-sky-300 rounded-xl font-bold"
                 >
                   +200 ml
                 </button>
                 <button
                   type="button"
                   onClick={() => void addWater(500)}
-                  className="py-2 bg-zinc-950 border border-zinc-800 text-emerald-300 rounded-xl font-bold"
+                  className="py-2 bg-zinc-950 border border-sky-500/30 text-sky-300 rounded-xl font-bold"
                 >
                   +500 ml
                 </button>
@@ -893,7 +1026,7 @@ export default function App() {
                       void addWater(Math.max(1, Number(waterAmountInput) || 100));
                       setCustomWaterOpen(false);
                     }}
-                    className="px-4 py-2 bg-emerald-400 text-black font-bold rounded-xl text-xs"
+                    className="px-4 py-2 bg-sky-400 text-slate-950 font-bold rounded-xl text-xs"
                   >
                     Ekle
                   </button>
@@ -915,7 +1048,7 @@ export default function App() {
                       void removeWaterAmount(Math.max(1, Number(waterAmountInput) || 100));
                       setRemoveWaterOpen(false);
                     }}
-                    className="px-4 py-2 bg-zinc-800 text-emerald-300 font-bold rounded-xl text-xs"
+                    className="px-4 py-2 bg-zinc-800 text-sky-300 font-bold rounded-xl text-xs"
                   >
                     Çıkar
                   </button>
@@ -928,40 +1061,39 @@ export default function App() {
                   onClick={() => setDrinksListOpen((o) => !o)}
                   className="w-full flex items-center justify-between text-xs font-bold text-zinc-300"
                 >
-                  <span>Bugün içtiklerim ({todayLiquids.length})</span>
-                  <span className="text-emerald-400">{drinksListOpen ? 'Gizle' : 'Göster'}</span>
+                  <span>Bugün içtiklerim ({aggregatedDrinks.length})</span>
+                  <span className="text-sky-400 flex items-center gap-0.5">
+                    {drinksListOpen ? <ChevronDown className="w-4 h-4" /> : <ChevronRight className="w-4 h-4" />}
+                  </span>
                 </button>
-                {drinksListOpen && todayLiquids.length > 0 && (
+                {drinksListOpen && aggregatedDrinks.length > 0 && (
                   <div className="space-y-1.5">
-                    {todayLiquids.map((liq) => (
+                    {aggregatedDrinks.map((liq) => (
                       <div
-                        key={liq.id}
+                        key={liq.key}
                         className="bg-zinc-950 border border-zinc-800/80 rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-xs"
                       >
                         <div className="min-w-0 flex-1">
                           <div className="font-semibold text-white truncate">{liq.name}</div>
                           <div className="text-[11px] text-zinc-400">
-                            {liq.volumeMl} ml • {formatClock(liq.timestamp)} • {liq.kcal} kcal
+                            {liq.totalVolumeMl} ml • {formatClock(liq.lastTimestamp)} • {liq.totalKcal} kcal
                           </div>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
-                          {!liq.isFoodLog && (
-                            <button
-                              type="button"
-                              onClick={() => setEditingLiquid(liq.raw as LiquidLogEntry)}
-                              className="px-2 py-1 bg-zinc-900 text-zinc-200 rounded-lg text-[11px]"
-                            >
-                              Düzenle
-                            </button>
-                          )}
+                          <button
+                            type="button"
+                            onClick={() => openDrinkEditor(liq)}
+                            className="px-2 py-1 bg-zinc-900 text-zinc-200 rounded-lg text-[11px]"
+                          >
+                            Düzenle
+                          </button>
                           <button
                             type="button"
                             onClick={async () => {
-                              if (liq.isFoodLog) await deleteFoodWithUndo(liq.id);
-                              else {
-                                await dbService.deleteLiquidLog(liq.id);
-                                await refreshAll();
+                              for (const sid of liq.sourceIds) {
+                                await dbService.deleteLiquidLog(sid);
                               }
+                              await refreshAll();
                             }}
                             className="p-1 text-rose-400"
                           >
@@ -1125,57 +1257,120 @@ export default function App() {
         </div>
       )}
 
-      {editingLiquid && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 w-full max-w-sm space-y-3 text-xs">
-            <h3 className="font-bold text-sm text-white">Sıvı Kaydını Düzenle</h3>
-            <input
-              type="text"
-              value={editingLiquid.name}
-              onChange={(e) => setEditingLiquid({ ...editingLiquid, name: e.target.value })}
-              className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-white"
-            />
-            <div className="grid grid-cols-2 gap-2">
-              <input
-                type="number"
-                value={editingLiquid.volumeMl}
-                onChange={(e) => setEditingLiquid({ ...editingLiquid, volumeMl: Math.max(0, Number(e.target.value) || 0) })}
-                className="bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-white"
-                placeholder="ml"
-              />
-              <input
-                type="number"
-                value={editingLiquid.kcal}
-                onChange={(e) => setEditingLiquid({ ...editingLiquid, kcal: Math.max(0, Number(e.target.value) || 0) })}
-                className="bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-white"
-                placeholder="kcal"
-              />
-            </div>
-            <div className="flex gap-2">
-              <button type="button" onClick={() => setEditingLiquid(null)} className="flex-1 py-2.5 bg-zinc-800 rounded-xl">
-                Vazgeç
-              </button>
-              <button
-                type="button"
-                onClick={async () => {
-                  await dbService.deleteLiquidLog(editingLiquid.id);
-                  if (editingLiquid.volumeMl > 0) await dbService.addLiquidLog(editingLiquid);
-                  setEditingLiquid(null);
-                  await refreshAll();
-                }}
-                className="flex-1 py-2.5 bg-emerald-400 text-black font-bold rounded-xl"
-              >
-                Kaydet
-              </button>
+      {editingDrinkModal && (() => {
+        const unitObj = DRINK_EDIT_UNITS.find((u) => u.name === editingDrinkModal.unitName) || DRINK_EDIT_UNITS[3];
+        const totalMl = Math.max(1, Math.round(editingDrinkModal.count * unitObj.ml));
+        const ratio = totalMl / 100;
+        const calcKcal = Math.round(editingDrinkModal.per100ml.kcal * ratio);
+        const calcPro = Number((editingDrinkModal.per100ml.protein * ratio).toFixed(1));
+        const calcCarb = Number((editingDrinkModal.per100ml.carbs * ratio).toFixed(1));
+        const calcFat = Number((editingDrinkModal.per100ml.fat * ratio).toFixed(1));
+        return (
+          <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
+            <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 w-full max-w-sm space-y-3 text-xs">
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setEditingDrinkModal(null)}
+                  className="p-1.5 bg-zinc-800 rounded-xl text-zinc-200 flex items-center gap-1"
+                >
+                  <ChevronLeft className="w-4 h-4" /> Geri
+                </button>
+                <h3 className="font-bold text-sm text-white">İçecek Düzenle</h3>
+                <div className="w-12" />
+              </div>
+
+              <div className="font-semibold text-sky-300">{editingDrinkModal.name}</div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {DRINK_EDIT_UNITS.map((u) => (
+                  <button
+                    key={u.name}
+                    type="button"
+                    onClick={() => setEditingDrinkModal({ ...editingDrinkModal, unitName: u.name })}
+                    className={`px-2.5 py-1.5 rounded-full font-semibold ${
+                      editingDrinkModal.unitName === u.name ? 'bg-sky-400 text-slate-950' : 'bg-zinc-950 text-zinc-300 border border-zinc-800'
+                    }`}
+                  >
+                    {u.name}
+                  </button>
+                ))}
+              </div>
+
+              <div>
+                <label className="text-zinc-400 block mb-1">
+                  {editingDrinkModal.unitName === 'ml' ? 'Miktar (ml)' : 'Adet'}
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  value={editingDrinkModal.count}
+                  onChange={(e) =>
+                    setEditingDrinkModal({ ...editingDrinkModal, count: Math.max(1, Number(e.target.value) || 1) })
+                  }
+                  className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-2 text-white font-bold"
+                />
+              </div>
+
+              <div className="bg-zinc-950 rounded-xl p-2.5 flex justify-between text-sky-300 font-bold">
+                <span>{totalMl} ml • {calcKcal} kcal</span>
+                <span>
+                  P:{calcPro}g K:{calcCarb}g Y:{calcFat}g
+                </span>
+              </div>
+
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => setEditingDrinkModal(null)}
+                  className="flex-1 py-2.5 bg-zinc-800 rounded-xl text-zinc-200"
+                >
+                  Vazgeç
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    for (const sid of editingDrinkModal.row.sourceIds) {
+                      await dbService.deleteLiquidLog(sid);
+                    }
+                    await dbService.addLiquidLog({
+                      id: crypto.randomUUID(),
+                      date: selectedDate,
+                      type: editingDrinkModal.row.isWater ? 'water' : 'other',
+                      name: editingDrinkModal.name,
+                      volumeMl: totalMl,
+                      kcal: calcKcal,
+                      protein: calcPro,
+                      carbs: calcCarb,
+                      fat: calcFat,
+                      timestamp: Date.now()
+                    });
+                    setEditingDrinkModal(null);
+                    await refreshAll();
+                  }}
+                  className="flex-1 py-2.5 bg-sky-400 text-slate-950 font-bold rounded-xl"
+                >
+                  Kaydet
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {editingEntry && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 w-full max-w-sm space-y-3 text-xs">
-            <h3 className="font-bold text-sm text-white truncate">{editingEntry.entry.name}</h3>
+            <div className="flex items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingEntry(null)}
+                className="p-1.5 bg-zinc-800 rounded-xl text-zinc-200 flex items-center gap-1 shrink-0"
+              >
+                <ChevronLeft className="w-4 h-4" /> Geri
+              </button>
+              <h3 className="font-bold text-sm text-white truncate flex-1">{editingEntry.entry.name}</h3>
+            </div>
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="text-zinc-400 block mb-1">Miktar</label>
@@ -1238,8 +1433,7 @@ export default function App() {
                 >
                   {editingEntry.draft.units.map((u) => (
                     <option key={u.name} value={u.name}>
-                      {u.name} ({u.gramsOrMl}
-                      {editingEntry.draft.isLiquid ? 'ml' : 'g'})
+                      {u.name} ({u.gramsOrMl}g)
                     </option>
                   ))}
                 </select>
