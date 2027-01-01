@@ -350,13 +350,14 @@ export function computeBasketItem(item: BasketItem): BasketItem {
     : DEFAULT_UNITS;
 
   const unitObj: PortionUnit = units.find((u: PortionUnit) => u.name === item.unitName) || units[0];
-  const qty = Math.max(0.5, Number(item.quantity) || 1);
+  const rawQty = Number(item.quantity);
+  const qty = Number.isFinite(rawQty) && rawQty >= 0 ? rawQty : 0;
 
   let total = Math.round(qty * Math.max(1, unitObj.gramsOrMl) * 10) / 10;
   if (isPowderFlow) {
     if (unitObj.name === '1 ölçek') total = Math.round(qty * scoopG * 10) / 10;
     else if (unitObj.name === '2 ölçek') total = Math.round(qty * scoopG * 2 * 10) / 10;
-    else if (unitObj.name === 'gram') total = Math.max(1, qty);
+    else if (unitObj.name === 'gram') total = Math.max(0, qty);
   }
 
   let factor = 1;
@@ -527,6 +528,11 @@ export const FoodLogger: React.FC<Props> = ({
   const [newMealName, setNewMealName] = useState('');
 
   const [activeEditor, setActiveEditor] = useState<BasketItem | null>(null);
+  const [qtyInput, setQtyInput] = useState('1');
+  const [coffeeAmountInput, setCoffeeAmountInput] = useState('200');
+  const [liquidAmountInput, setLiquidAmountInput] = useState('200');
+  const [oilAmountInput, setOilAmountInput] = useState('1');
+
   const [labelPreview, setLabelPreview] = useState<BasketItem | null>(null);
   const [basket, setBasket] = useState<BasketItem[]>([]);
   const [basketOpen, setBasketOpen] = useState(false);
@@ -551,6 +557,14 @@ export const FoodLogger: React.FC<Props> = ({
     };
   }, []);
 
+  useEffect(() => {
+    if (!activeEditor) return;
+    setQtyInput(String(activeEditor.quantity));
+    setCoffeeAmountInput(String(activeEditor.coffeeBaseAmount ?? 200));
+    setLiquidAmountInput(String(activeEditor.liquidAmount ?? 200));
+    setOilAmountInput(String(activeEditor.oilAmount ?? 1));
+  }, [activeEditor?.id]);
+
   function showToast(msg: string) {
     setToast(msg);
     window.setTimeout(() => setToast(''), 1800);
@@ -571,7 +585,8 @@ export const FoodLogger: React.FC<Props> = ({
   }
 
   function addToBasket(item: BasketItem) {
-    const computed = computeBasketItem(item);
+    const safeQty = Math.max(0.5, Number(item.quantity) || 1);
+    const computed = computeBasketItem({ ...item, quantity: safeQty });
     setBasket((prev) => [...prev, { ...computed, id: crypto.randomUUID() }]);
     setActiveEditor(null);
     setLabelPreview(null);
@@ -626,6 +641,10 @@ export const FoodLogger: React.FC<Props> = ({
 
   function openEditorWithAutoFetch(item: BasketItem) {
     setActiveEditor(item);
+    setQtyInput(String(item.quantity));
+    setCoffeeAmountInput(String(item.coffeeBaseAmount ?? 200));
+    setLiquidAmountInput(String(item.liquidAmount ?? 200));
+    setOilAmountInput(String(item.oilAmount ?? 1));
     if ((item.isProteinProductFlow || item.isProteinCoffeeFlow) && item.scoopGramsEstimated) {
       void fetchOnlineScoopAndMacros(item);
     }
@@ -872,10 +891,10 @@ export const FoodLogger: React.FC<Props> = ({
                 className="w-full bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-1.5 text-white"
               />
               <div className="grid grid-cols-4 gap-1.5">
-                <input type="number" placeholder="kcal" value={labelPreview.kcal} onChange={(e) => setLabelPreview({ ...labelPreview, kcal: Number(e.target.value) || 0 })} className="bg-zinc-950 border border-zinc-800 rounded-xl px-2 py-1.5 text-white" />
-                <input type="number" placeholder="P" value={labelPreview.protein} onChange={(e) => setLabelPreview({ ...labelPreview, protein: Number(e.target.value) || 0 })} className="bg-zinc-950 border border-zinc-800 rounded-xl px-2 py-1.5 text-white" />
-                <input type="number" placeholder="K" value={labelPreview.carbs} onChange={(e) => setLabelPreview({ ...labelPreview, carbs: Number(e.target.value) || 0 })} className="bg-zinc-950 border border-zinc-800 rounded-xl px-2 py-1.5 text-white" />
-                <input type="number" placeholder="Y" value={labelPreview.fat} onChange={(e) => setLabelPreview({ ...labelPreview, fat: Number(e.target.value) || 0 })} className="bg-zinc-950 border border-zinc-800 rounded-xl px-2 py-1.5 text-white" />
+                <input type="number" placeholder="kcal" value={labelPreview.kcal || ''} onChange={(e) => setLabelPreview({ ...labelPreview, kcal: Number(e.target.value) || 0 })} className="bg-zinc-950 border border-zinc-800 rounded-xl px-2 py-1.5 text-white" />
+                <input type="number" placeholder="P" value={labelPreview.protein || ''} onChange={(e) => setLabelPreview({ ...labelPreview, protein: Number(e.target.value) || 0 })} className="bg-zinc-950 border border-zinc-800 rounded-xl px-2 py-1.5 text-white" />
+                <input type="number" placeholder="K" value={labelPreview.carbs || ''} onChange={(e) => setLabelPreview({ ...labelPreview, carbs: Number(e.target.value) || 0 })} className="bg-zinc-950 border border-zinc-800 rounded-xl px-2 py-1.5 text-white" />
+                <input type="number" placeholder="Y" value={labelPreview.fat || ''} onChange={(e) => setLabelPreview({ ...labelPreview, fat: Number(e.target.value) || 0 })} className="bg-zinc-950 border border-zinc-800 rounded-xl px-2 py-1.5 text-white" />
               </div>
               <div className="flex gap-2">
                 <button type="button" onClick={() => setLabelPreview(null)} className="flex-1 py-2 bg-zinc-800 rounded-xl">İptal</button>
@@ -951,7 +970,11 @@ export const FoodLogger: React.FC<Props> = ({
                   <button
                     key={u.name}
                     type="button"
-                    onClick={() => setActiveEditor(computeBasketItem({ ...activeEditor, unitName: u.name, quantity: 1 }))}
+                    onClick={() => {
+                      const nextQty = u.name === 'gram' || u.name === 'ml' ? 100 : 1;
+                      setQtyInput(String(nextQty));
+                      setActiveEditor(computeBasketItem({ ...activeEditor, unitName: u.name, quantity: nextQty }));
+                    }}
                     className={`px-2.5 py-1 rounded-full font-semibold ${activeEditor.unitName === u.name ? 'bg-emerald-400 text-black font-bold' : 'bg-zinc-950 text-zinc-300'}`}
                   >
                     {u.name}
@@ -961,11 +984,23 @@ export const FoodLogger: React.FC<Props> = ({
 
               <div className="flex items-center gap-2">
                 <input
-                  type="number"
-                  min="0.5"
-                  step={activeEditor.unitName === 'gram' ? '5' : '0.5'}
-                  value={activeEditor.quantity}
-                  onChange={(e) => setActiveEditor(computeBasketItem({ ...activeEditor, quantity: Math.max(0.5, Number(e.target.value) || 1) }))}
+                  type="text"
+                  inputMode="decimal"
+                  value={qtyInput}
+                  onFocus={(e) => e.target.select()}
+                  onChange={(e) => {
+                    const raw = e.target.value.replace(',', '.');
+                    if (raw !== '' && !/^\d*\.?\d*$/.test(raw)) return;
+                    setQtyInput(raw);
+                    const parsed = raw === '' ? 0 : Number(raw);
+                    setActiveEditor(computeBasketItem({ ...activeEditor, quantity: Number.isFinite(parsed) ? parsed : 0 }));
+                  }}
+                  onBlur={() => {
+                    const parsed = Number(qtyInput);
+                    const safe = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+                    setQtyInput(String(safe));
+                    setActiveEditor(computeBasketItem({ ...activeEditor, quantity: safe }));
+                  }}
                   className="w-24 bg-zinc-950 border border-zinc-800 rounded-xl px-3 py-1.5 text-white font-bold"
                 />
                 <span className="text-zinc-400">
@@ -1013,7 +1048,12 @@ export const FoodLogger: React.FC<Props> = ({
                   <div className="flex items-center gap-2">
                     <select
                       value={activeEditor.coffeeBaseUnit || 'ml'}
-                      onChange={(e) => setActiveEditor(computeBasketItem({ ...activeEditor, coffeeBaseUnit: e.target.value as any }))}
+                      onChange={(e) => {
+                        const u = e.target.value as any;
+                        const defAmt = u === 'ml' ? 200 : 1;
+                        setCoffeeAmountInput(String(defAmt));
+                        setActiveEditor(computeBasketItem({ ...activeEditor, coffeeBaseUnit: u, coffeeBaseAmount: defAmt }));
+                      }}
                       className="bg-zinc-900 border border-zinc-800 rounded-lg px-2 py-1 text-white"
                     >
                       <option value="ml">ml</option>
@@ -1022,11 +1062,23 @@ export const FoodLogger: React.FC<Props> = ({
                       <option value="fincan">fincan</option>
                     </select>
                     <input
-                      type="number"
-                      min="0"
-                      step={activeEditor.coffeeBaseUnit === 'ml' ? '25' : '0.5'}
-                      value={activeEditor.coffeeBaseAmount ?? 200}
-                      onChange={(e) => setActiveEditor(computeBasketItem({ ...activeEditor, coffeeBaseAmount: Math.max(0, Number(e.target.value) || 0) }))}
+                      type="text"
+                      inputMode="decimal"
+                      value={coffeeAmountInput}
+                      onFocus={(e) => e.target.select()}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(',', '.');
+                        if (raw !== '' && !/^\d*\.?\d*$/.test(raw)) return;
+                        setCoffeeAmountInput(raw);
+                        const parsed = raw === '' ? 0 : Number(raw);
+                        setActiveEditor(computeBasketItem({ ...activeEditor, coffeeBaseAmount: Number.isFinite(parsed) ? parsed : 0 }));
+                      }}
+                      onBlur={() => {
+                        const parsed = Number(coffeeAmountInput);
+                        const safe = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+                        setCoffeeAmountInput(String(safe));
+                        setActiveEditor(computeBasketItem({ ...activeEditor, coffeeBaseAmount: safe }));
+                      }}
                       className="w-20 bg-zinc-900 border border-zinc-800 rounded-lg px-2 py-1 text-white"
                     />
                     <span className="text-amber-300 text-[11px]">+{activeEditor.coffeeBaseKcal || 0} kcal</span>
@@ -1071,7 +1123,12 @@ export const FoodLogger: React.FC<Props> = ({
                     <div className="flex items-center gap-2">
                       <select
                         value={activeEditor.liquidUnit || 'ml'}
-                        onChange={(e) => setActiveEditor(computeBasketItem({ ...activeEditor, liquidUnit: e.target.value as any }))}
+                        onChange={(e) => {
+                          const u = e.target.value as any;
+                          const defAmt = u === 'ml' ? 200 : 1;
+                          setLiquidAmountInput(String(defAmt));
+                          setActiveEditor(computeBasketItem({ ...activeEditor, liquidUnit: u, liquidAmount: defAmt }));
+                        }}
                         className="bg-zinc-900 border border-zinc-800 rounded-lg px-2 py-1 text-white"
                       >
                         <option value="ml">ml</option>
@@ -1079,11 +1136,23 @@ export const FoodLogger: React.FC<Props> = ({
                         <option value="çay bardağı">çay bardağı</option>
                       </select>
                       <input
-                        type="number"
-                        min="0"
-                        step={activeEditor.liquidUnit === 'ml' ? '25' : '0.5'}
-                        value={activeEditor.liquidAmount ?? 200}
-                        onChange={(e) => setActiveEditor(computeBasketItem({ ...activeEditor, liquidAmount: Math.max(0, Number(e.target.value) || 0) }))}
+                        type="text"
+                        inputMode="decimal"
+                        value={liquidAmountInput}
+                        onFocus={(e) => e.target.select()}
+                        onChange={(e) => {
+                          const raw = e.target.value.replace(',', '.');
+                          if (raw !== '' && !/^\d*\.?\d*$/.test(raw)) return;
+                          setLiquidAmountInput(raw);
+                          const parsed = raw === '' ? 0 : Number(raw);
+                          setActiveEditor(computeBasketItem({ ...activeEditor, liquidAmount: Number.isFinite(parsed) ? parsed : 0 }));
+                        }}
+                        onBlur={() => {
+                          const parsed = Number(liquidAmountInput);
+                          const safe = Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+                          setLiquidAmountInput(String(safe));
+                          setActiveEditor(computeBasketItem({ ...activeEditor, liquidAmount: safe }));
+                        }}
                         className="w-20 bg-zinc-900 border border-zinc-800 rounded-lg px-2 py-1 text-white"
                       />
                       <span className="text-sky-300 text-[11px]">+{activeEditor.liquidKcal || 0} kcal</span>
@@ -1132,14 +1201,20 @@ export const FoodLogger: React.FC<Props> = ({
                       <div className="flex gap-1.5">
                         <button
                           type="button"
-                          onClick={() => setActiveEditor(computeBasketItem({ ...activeEditor, oilKind: 'liquid', oilVariant: 'Zeytinyağı', oilUnit: 'yemek kaşığı' }))}
+                          onClick={() => {
+                            setOilAmountInput('1');
+                            setActiveEditor(computeBasketItem({ ...activeEditor, oilKind: 'liquid', oilVariant: 'Zeytinyağı', oilUnit: 'yemek kaşığı', oilAmount: 1 }));
+                          }}
                           className={`flex-1 py-1 rounded-lg ${activeEditor.oilKind === 'liquid' ? 'bg-pink-500 text-black font-bold' : 'bg-zinc-900 text-zinc-300'}`}
                         >
                           Sıvı yağ
                         </button>
                         <button
                           type="button"
-                          onClick={() => setActiveEditor(computeBasketItem({ ...activeEditor, oilKind: 'solid', oilVariant: 'Tereyağı', oilUnit: 'gram' }))}
+                          onClick={() => {
+                            setOilAmountInput('10');
+                            setActiveEditor(computeBasketItem({ ...activeEditor, oilKind: 'solid', oilVariant: 'Tereyağı', oilUnit: 'gram', oilAmount: 10 }));
+                          }}
                           className={`flex-1 py-1 rounded-lg ${activeEditor.oilKind === 'solid' ? 'bg-pink-500 text-black font-bold' : 'bg-zinc-900 text-zinc-300'}`}
                         >
                           Tereyağı
@@ -1161,11 +1236,23 @@ export const FoodLogger: React.FC<Props> = ({
                           {OIL_OPTIONS[activeEditor.oilKind || 'liquid'].units.map((u) => <option key={u.name} value={u.name}>{u.name}</option>)}
                         </select>
                         <input
-                          type="number"
-                          min="0.5"
-                          step="0.5"
-                          value={activeEditor.oilAmount ?? 1}
-                          onChange={(e) => setActiveEditor(computeBasketItem({ ...activeEditor, oilAmount: Math.max(0.5, Number(e.target.value) || 1) }))}
+                          type="text"
+                          inputMode="decimal"
+                          value={oilAmountInput}
+                          onFocus={(e) => e.target.select()}
+                          onChange={(e) => {
+                            const raw = e.target.value.replace(',', '.');
+                            if (raw !== '' && !/^\d*\.?\d*$/.test(raw)) return;
+                            setOilAmountInput(raw);
+                            const parsed = raw === '' ? 0 : Number(raw);
+                            setActiveEditor(computeBasketItem({ ...activeEditor, oilAmount: Number.isFinite(parsed) ? parsed : 0 }));
+                          }}
+                          onBlur={() => {
+                            const parsed = Number(oilAmountInput);
+                            const safe = Number.isFinite(parsed) && parsed > 0 ? parsed : 1;
+                            setOilAmountInput(String(safe));
+                            setActiveEditor(computeBasketItem({ ...activeEditor, oilAmount: safe }));
+                          }}
                           className="w-16 bg-zinc-900 border border-zinc-800 rounded-lg px-2 py-1 text-white"
                         />
                       </div>
@@ -1459,7 +1546,7 @@ export const FoodLogger: React.FC<Props> = ({
                     </div>
                   </div>
                   <div className="flex items-center gap-1 shrink-0">
-                    <button type="button" onClick={() => { setActiveEditor(b); setBasketOpen(false); }} className="px-2 py-1 bg-zinc-800 text-emerald-300 rounded-lg">Düzenle</button>
+                    <button type="button" onClick={() => { openEditorWithAutoFetch(b); setBasketOpen(false); }} className="px-2 py-1 bg-zinc-800 text-emerald-300 rounded-lg">Düzenle</button>
                     <button type="button" onClick={() => setBasket((p) => p.filter((x) => x.id !== b.id))} className="text-rose-400 p-1"><Trash2 className="w-4 h-4" /></button>
                   </div>
                 </div>
