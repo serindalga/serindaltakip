@@ -28,8 +28,7 @@ import {
   BasketItem,
   buildBasketItemFromRaw,
   computeBasketItem,
-  lookupDrinkPer100Ml,
-  isDrinkEntryItem
+  EntryKind
 } from './components/FoodLogger';
 import { WorkoutLogger } from './components/WorkoutLogger';
 import { ProgressView } from './components/ProgressView';
@@ -80,77 +79,8 @@ function calculateBaseTdee(p: UserProfile): number {
 }
 
 function isSnackMeal(mealName: string): boolean {
-  const m = (mealName || '').toLowerCase();
-  return (
-    m.includes('ara öğün') ||
-    m.includes('ara ogun') ||
-    m.includes('atıştırmalık') ||
-    m.includes('atistirmalik') ||
-    m.includes('ara')
-  );
-}
-
-function isMisplacedFoodInLiquid(liq: LiquidLogEntry): boolean {
-  const n = (liq.name || '').toLowerCase();
-  return (
-    n.includes('protein tozu') ||
-    n.includes('whey') ||
-    n.includes('high pro') ||
-    n.includes('shake') ||
-    n.includes('toz içecek') ||
-    n.includes('cream of rice') ||
-    n.includes('rice of cream') ||
-    n.includes('sütlaç') ||
-    n.includes('sutlac') ||
-    n.includes('pilav') ||
-    n.includes('tavuk') ||
-    n.includes('köfte') ||
-    n.includes('omlet') ||
-    n.includes('kek') ||
-    n.includes('pasta')
-  );
-}
-
-function isStandaloneDrinkLog(item: FoodLogEntry): boolean {
-  const n = (item.name || '').toLowerCase();
-  if (
-    n.includes('protein tozu') ||
-    n.includes('whey') ||
-    n.includes('high pro') ||
-    n.includes('shake') ||
-    n.includes('toz içecek') ||
-    n.includes('cream of rice') ||
-    n.includes('rice of cream') ||
-    n.includes('yulaf')
-  ) {
-    return false;
-  }
-  if (item.isLiquid) return true;
-  return (
-    n.startsWith('su —') ||
-    n.startsWith('su ') ||
-    n.includes('limonata') ||
-    n.includes('kola') ||
-    n.includes('ayran') ||
-    n.includes('kefir') ||
-    n.includes('türk kahvesi') ||
-    n.includes('turk kahvesi') ||
-    n.includes('filtre kahve') ||
-    n.includes('americano') ||
-    n.includes('latte') ||
-    n.includes('kahve') ||
-    n.includes('siyah çay') ||
-    n.includes('siyah cay') ||
-    n.includes('yeşil çay') ||
-    n.includes('yesil cay') ||
-    n.includes('maden suyu') ||
-    n.includes('şalgam') ||
-    n.includes('salgam') ||
-    n.includes('portakal suyu') ||
-    n.includes('meyve suyu') ||
-    n.startsWith('süt —') ||
-    n.startsWith('sut —')
-  );
+  const m = (mealName || '').trim().toLowerCase();
+  return m === 'snack' || m === 'atıştırmalık' || m === 'atistirmalik' || m === 'ara öğün / atıştırmalık';
 }
 
 function mealKeyFromName(name: string): string {
@@ -180,13 +110,6 @@ interface AggregatedDrinkRow {
   lastTimestamp: number;
   sourceIds: string[];
   sample: LiquidLogEntry;
-}
-
-interface DuplicateGroup {
-  key: string;
-  kind: 'food' | 'liquid';
-  label: string;
-  items: (FoodLogEntry | LiquidLogEntry)[];
 }
 
 const DRINK_EDIT_UNITS = [
@@ -244,7 +167,6 @@ const TripleCalorieRings: React.FC<{
   return (
     <div className="space-y-3">
       <div className="flex items-center justify-between gap-2">
-        {/* Küçük Alınan Halkası (Yeşil) */}
         <div className="flex flex-col items-center w-20 shrink-0">
           <div className="relative w-16 h-16 flex items-center justify-center">
             <svg width="64" height="64" viewBox="0 0 64 64" className="-rotate-90">
@@ -269,7 +191,6 @@ const TripleCalorieRings: React.FC<{
           </div>
         </div>
 
-        {/* Büyük Kalan Halkası */}
         <div className="relative w-32 h-32 flex items-center justify-center shrink-0">
           <svg width="128" height="128" viewBox="0 0 128 128" className="-rotate-90">
             <circle cx="64" cy="64" r={bigR} fill="none" stroke="#18181b" strokeWidth="10" />
@@ -295,7 +216,6 @@ const TripleCalorieRings: React.FC<{
           </div>
         </div>
 
-        {/* Küçük Yakılan Halkası (Turuncu) */}
         <div className="flex flex-col items-center w-20 shrink-0">
           <div className="relative w-16 h-16 flex items-center justify-center">
             <svg width="64" height="64" viewBox="0 0 64 64" className="-rotate-90">
@@ -321,7 +241,6 @@ const TripleCalorieRings: React.FC<{
         </div>
       </div>
 
-      {/* Üç Makro Çubuğu: Protein Mor, Karb Sarı, Yağ Pembe */}
       <div className="grid grid-cols-3 gap-2 text-[11px]">
         <div className="bg-zinc-950/90 border border-purple-500/30 rounded-2xl p-2 space-y-1">
           <div className="flex justify-between font-bold text-purple-400">
@@ -448,7 +367,7 @@ export default function App() {
     mealId: string;
     mealName: MealType;
     initialMode?: 'search' | 'drinks' | 'quick';
-    isSnackFlow?: boolean;
+    entryKind?: EntryKind;
   } | null>(null);
   const [editingEntry, setEditingEntry] = useState<{ entry: FoodLogEntry; draft: BasketItem; manual: boolean } | null>(null);
   const [editingDrinkModal, setEditingDrinkModal] = useState<{
@@ -478,13 +397,9 @@ export default function App() {
     () => localStorage.getItem('makrotakip_reduce_motion') === '1'
   );
 
-  // Çift kayıt listesi ve onaylı temizleme
-  const [duplicateGroups, setDuplicateGroups] = useState<DuplicateGroup[]>([]);
-  const [duplicatesModalOpen, setDuplicatesModalOpen] = useState(false);
-
-  // Eski 100g ölçekli kayıtlar
-  const [suspect100gLogs, setSuspect100gLogs] = useState<FoodLogEntry[]>([]);
-  const [suspectModalOpen, setSuspectModalOpen] = useState(false);
+  // Su butonu etkilenmiş olabilecek diğer içeceklerin listesi (kullanıcı düzeltir)
+  const [suspiciousOtherDrinks, setSuspiciousOtherDrinks] = useState<LiquidLogEntry[]>([]);
+  const [suspiciousDrinksModalOpen, setSuspiciousDrinksModalOpen] = useState(false);
 
   const [aiReviewOpen, setAiReviewOpen] = useState(false);
   const [aiReviewLoading, setAiReviewLoading] = useState(false);
@@ -508,37 +423,36 @@ export default function App() {
     []
   );
 
-  // Tek kayıt fonksiyonu: içecekse YALNIZCA sıvı listesine, değilse YALNIZCA öğün/atıştırmalığa yazar
+  // TEK KAYIT FONKSİYONU: entryKind'a göre yalnızca ilgili tabloya yazar
   async function commitEntryToDiary(
     item: BasketItem,
     targetDate: string,
-    targetMeal: string
+    targetMeal: string,
+    entryKind: EntryKind
   ): Promise<{ kind: 'food' | 'liquid'; id: string }> {
-    const isDrink = isDrinkEntryItem(item);
-    if (isDrink) {
-      const id = crypto.randomUUID();
+    const id = crypto.randomUUID();
+    if (entryKind === 'drink') {
       const vol = Math.max(1, Math.round(item.volumeMl || item.grams || 200));
-      const isWater = item.name.trim().toLowerCase() === 'su';
       await dbService.addLiquidLog({
         id,
         date: targetDate,
-        type: isWater ? 'water' : 'other',
+        type: 'other',
         name: item.name,
         volumeMl: vol,
-        kcal: isWater ? 0 : Math.round(item.kcal || 0),
-        protein: isWater ? 0 : Number((item.protein || 0).toFixed(1)),
-        carbs: isWater ? 0 : Number((item.carbs || 0).toFixed(1)),
-        fat: isWater ? 0 : Number((item.fat || 0).toFixed(1)),
+        kcal: Math.round(item.kcal || 0),
+        protein: Number((item.protein || 0).toFixed(1)),
+        carbs: Number((item.carbs || 0).toFixed(1)),
+        fat: Number((item.fat || 0).toFixed(1)),
         timestamp: Date.now()
       });
       return { kind: 'liquid', id };
     }
 
-    const id = crypto.randomUUID();
+    const mealLabel = entryKind === 'snack' ? 'Atıştırmalık' : targetMeal || 'Öğün 1';
     await dbService.addFoodLog({
       id,
       date: targetDate,
-      meal: targetMeal,
+      meal: mealLabel,
       name: item.name,
       brand: item.brand,
       grams: Number(item.grams || 100),
@@ -565,50 +479,26 @@ export default function App() {
       dbAny.getBodyMetrics ? dbAny.getBodyMetrics() : Promise.resolve([])
     ]);
 
-    const currentLiquidsRaw: LiquidLogEntry[] = liquids || [];
-    const seenMigIds = new Set<string>();
-    const dedupedLiquids: LiquidLogEntry[] = [];
-    let removedMisplaced = false;
-    for (const l of currentLiquidsRaw) {
-      if (l.id.startsWith('mig_')) {
-        if (seenMigIds.has(l.id)) {
-          await dbService.deleteLiquidLog(l.id);
-          continue;
-        }
-        seenMigIds.add(l.id);
-      }
-      if (isMisplacedFoodInLiquid(l)) {
-        await dbService.deleteLiquidLog(l.id);
-        removedMisplaced = true;
-        continue;
-      }
-      dedupedLiquids.push(l);
-    }
-
     const rawFoods: FoodLogEntry[] = foods || [];
-    const migratedDrinks = rawFoods.filter((f) => isStandaloneDrinkLog(f));
-    let didMigrate = removedMisplaced;
-    for (const df of migratedDrinks) {
-      didMigrate = true;
-      const migId = `mig_${df.id}`;
-      const alreadyExists = dedupedLiquids.some((l) => l.id === migId);
-      if (!alreadyExists) {
-        const cleanName = (df.name || 'İçecek').split(' — ')[0].trim() || 'İçecek';
-        const isWater = cleanName.toLowerCase() === 'su';
-        const vol = df.volumeMl || df.grams || 200;
-        const p100 = lookupDrinkPer100Ml(cleanName);
-        const calcKcal =
-          df.kcal && df.kcal > 0 ? df.kcal : isWater ? 0 : Math.round(((p100?.kcal || 0) * vol) / 100);
+    const rawLiquids: LiquidLogEntry[] = liquids || [];
+
+    // Eski içecek kayıtlarını Atıştırmalık/Öğün listesinden çıkarıp liquidLogs'a taşı (silmeden)
+    const legacyDrinks = rawFoods.filter((f) => Boolean(f.isLiquid));
+    let migrated = false;
+    for (const df of legacyDrinks) {
+      migrated = true;
+      const migId = `liq_${df.id}`;
+      if (!rawLiquids.some((l) => l.id === migId)) {
         await dbService.addLiquidLog({
           id: migId,
           date: df.date,
-          type: isWater ? 'water' : 'other',
-          name: cleanName,
-          volumeMl: vol,
-          kcal: calcKcal,
-          protein: df.protein || Number((((p100?.protein || 0) * vol) / 100).toFixed(1)),
-          carbs: df.carbs || Number((((p100?.carbs || 0) * vol) / 100).toFixed(1)),
-          fat: df.fat || Number((((p100?.fat || 0) * vol) / 100).toFixed(1)),
+          type: 'other',
+          name: df.name,
+          volumeMl: df.volumeMl || df.grams || 200,
+          kcal: df.kcal || 0,
+          protein: df.protein || 0,
+          carbs: df.carbs || 0,
+          fat: df.fat || 0,
           timestamp: df.timestamp || Date.now()
         });
       }
@@ -616,59 +506,29 @@ export default function App() {
     }
 
     const [finalFoods, finalLiquids] = await Promise.all([
-      didMigrate ? dbService.getFoodLogsByDate(selectedDate) : Promise.resolve(rawFoods),
-      didMigrate ? dbService.getLiquidLogsByDate(selectedDate) : Promise.resolve(dedupedLiquids)
+      migrated ? dbService.getFoodLogsByDate(selectedDate) : Promise.resolve(rawFoods),
+      migrated ? dbService.getLiquidLogsByDate(selectedDate) : Promise.resolve(rawLiquids)
     ]);
 
-    // Çift kayıtları tespit et (aynı isim + yaklaşık aynı kcal/ml)
-    const groups: DuplicateGroup[] = [];
-    const foodMap = new Map<string, FoodLogEntry[]>();
-    for (const f of finalFoods || []) {
-      const k = `${(f.name || '').trim().toLowerCase()}|${Math.round(f.kcal || 0)}|${Math.round(f.grams || 0)}`;
-      const arr = foodMap.get(k) || [];
-      arr.push(f);
-      foodMap.set(k, arr);
-    }
-    foodMap.forEach((arr, k) => {
-      if (arr.length > 1) groups.push({ key: `f_${k}`, kind: 'food', label: arr[0].name, items: arr });
-    });
+    // Yalnızca foodLogs'taki yemek/atıştırmalık kayıtları tut
+    const pureFoods = (finalFoods || []).filter((f) => !f.isLiquid);
+    const pureLiquids = finalLiquids || [];
 
-    const liqMap = new Map<string, LiquidLogEntry[]>();
-    for (const l of finalLiquids || []) {
-      const k = `${(l.name || '').trim().toLowerCase()}|${Math.round(l.kcal || 0)}|${Math.round(l.volumeMl || 0)}`;
-      const arr = liqMap.get(k) || [];
-      arr.push(l);
-      liqMap.set(k, arr);
-    }
-    liqMap.forEach((arr, k) => {
-      if (arr.length > 1) groups.push({ key: `l_${k}`, kind: 'liquid', label: arr[0].name, items: arr });
-    });
-    setDuplicateGroups(groups);
+    // Su butonlarından etkilenmiş olabilecek diğer içecekler (ör. 1000 ml üzeri veya tekrarlı)
+    const otherDrinks = pureLiquids.filter((l) => l.type !== 'water' && (l.volumeMl || 0) >= 1000);
+    setSuspiciousOtherDrinks(otherDrinks);
 
-    const allF: FoodLogEntry[] = allFoods || [];
-    const suspects = allF.filter((f) => {
-      const n = (f.name || '').toLowerCase();
-      const isScalable =
-        n.includes('protein tozu') ||
-        n.includes('whey') ||
-        n.includes('high pro') ||
-        n.includes('cream of rice') ||
-        n.includes('rice of cream');
-      return isScalable && Math.round(f.grams || 0) === 100 && !n.includes('ölçek');
-    });
-    setSuspect100gLogs(suspects);
-
-    setFoodLogs(finalFoods || []);
-    setLiquidLogs(finalLiquids || []);
+    setFoodLogs(pureFoods);
+    setLiquidLogs(pureLiquids);
     setProfile(prof);
     setWorkouts(wouts || []);
-    setAllFoodLogs(allF);
+    setAllFoodLogs((allFoods || []).filter((f: FoodLogEntry) => !f.isLiquid));
     setAllWorkouts(allWouts || []);
     setBodyMetrics(metrics || []);
 
     const prefix = selectedDate.slice(0, 7);
     setMonthFoodDays(
-      new Set(allF.filter((x: FoodLogEntry) => String(x.date || '').startsWith(prefix)).map((x: FoodLogEntry) => x.date))
+      new Set((allFoods || []).filter((x: FoodLogEntry) => !x.isLiquid && String(x.date || '').startsWith(prefix)).map((x: FoodLogEntry) => x.date))
     );
     setMonthWorkoutDays(
       new Set(
@@ -680,7 +540,7 @@ export default function App() {
   }
 
   const waterMl = liquidLogs.filter((l) => l.type === 'water').reduce((s, x) => s + x.volumeMl, 0);
-  const otherLiquidMl = liquidLogs.filter((l) => l.type === 'other').reduce((s, x) => s + x.volumeMl, 0);
+  const otherLiquidMl = liquidLogs.filter((l) => l.type !== 'water').reduce((s, x) => s + x.volumeMl, 0);
   const totalLiquidMl = waterMl + otherLiquidMl;
 
   const liquidKcal = liquidLogs.reduce((s, x) => s + (x.kcal || 0), 0);
@@ -746,13 +606,14 @@ export default function App() {
 
   function openNextMealLogger() {
     const nextNum = mealGroups.length + 1;
-    setLoggerTarget({ mealId: `meal_${nextNum}`, mealName: `Öğün ${nextNum}` as MealType, initialMode: 'search', isSnackFlow: false });
+    setLoggerTarget({ mealId: `meal_${nextNum}`, mealName: `Öğün ${nextNum}` as MealType, initialMode: 'search', entryKind: 'food' });
   }
 
   function openSnackLogger() {
-    setLoggerTarget({ mealId: 'meal_snack', mealName: 'Ara Öğün / Atıştırmalık', initialMode: 'search', isSnackFlow: true });
+    setLoggerTarget({ mealId: 'meal_snack', mealName: 'Atıştırmalık', initialMode: 'search', entryKind: 'snack' });
   }
 
+  // YALNIZCA su kaydını ekler
   async function addWater(ml: number) {
     if (!ml) return;
     const newEntry: LiquidLogEntry = {
@@ -780,6 +641,7 @@ export default function App() {
     await refreshAll();
   }
 
+  // YALNIZCA type === 'water' kayıtlarından çıkarır
   async function removeWaterAmount(mlToRemove: number) {
     let remaining = Math.max(0, Math.min(waterMl, mlToRemove));
     if (remaining <= 0) return;
@@ -820,7 +682,7 @@ export default function App() {
       carbs: entry.carbs,
       fat: entry.fat,
       source: entry.source,
-      isLiquid: entry.isLiquid
+      isLiquid: false
     });
     setEditingEntry({ entry, draft, manual: false });
   }
@@ -829,7 +691,7 @@ export default function App() {
     const map = new Map<string, AggregatedDrinkRow>();
     const sorted = [...liquidLogs].sort((a, b) => b.timestamp - a.timestamp);
     for (const l of sorted) {
-      const isWater = l.type === 'water' || (l.name || '').trim().toLowerCase() === 'su';
+      const isWater = l.type === 'water';
       const key = isWater ? '__water__' : (l.name || 'İçecek').trim().toLowerCase();
       const existing = map.get(key);
       if (existing) {
@@ -861,16 +723,14 @@ export default function App() {
 
   function openDrinkEditor(row: AggregatedDrinkRow) {
     const vol = Math.max(1, row.totalVolumeMl || 200);
-    const catalog100 = row.isWater ? { kcal: 0, protein: 0, carbs: 0, fat: 0 } : lookupDrinkPer100Ml(row.name);
-    const per100ml =
-      row.totalKcal > 0
-        ? {
-            kcal: (row.totalKcal / vol) * 100,
-            protein: (row.totalProtein / vol) * 100,
-            carbs: (row.totalCarbs / vol) * 100,
-            fat: (row.totalFat / vol) * 100
-          }
-        : catalog100 || { kcal: 0, protein: 0, carbs: 0, fat: 0 };
+    const per100ml = row.isWater
+      ? { kcal: 0, protein: 0, carbs: 0, fat: 0 }
+      : {
+          kcal: (row.totalKcal / vol) * 100,
+          protein: (row.totalProtein / vol) * 100,
+          carbs: (row.totalCarbs / vol) * 100,
+          fat: (row.totalFat / vol) * 100
+        };
 
     setEditingDrinkModal({
       row,
@@ -880,32 +740,6 @@ export default function App() {
       customMl: String(vol),
       per100ml
     });
-  }
-
-  async function removeDuplicateGroupExtras(group: DuplicateGroup) {
-    const extras = group.items.slice(1);
-    for (const ex of extras) {
-      if (group.kind === 'food') await dbService.deleteFoodLog(ex.id);
-      else await dbService.deleteLiquidLog(ex.id);
-    }
-    await refreshAll();
-  }
-
-  async function fixSuspect100gLog(entry: FoodLogEntry) {
-    const n = (entry.name || '').toLowerCase();
-    const isCor = n.includes('cream of rice') || n.includes('rice of cream');
-    const targetGrams = isCor ? 50 : 30;
-    const ratio = targetGrams / 100;
-    await dbService.addFoodLog({
-      ...entry,
-      grams: targetGrams,
-      kcal: Math.round((entry.kcal || 0) * ratio),
-      protein: Number(((entry.protein || 0) * ratio).toFixed(1)),
-      carbs: Number(((entry.carbs || 0) * ratio).toFixed(1)),
-      fat: Number(((entry.fat || 0) * ratio).toFixed(1)),
-      name: `${entry.name.split(' — ')[0]} — 1 ölçek (${targetGrams} g) [tahmini]`
-    });
-    await refreshAll();
   }
 
   async function runSevenDayAiReview() {
@@ -993,7 +827,6 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-zinc-950 text-zinc-100 flex flex-col w-full max-w-[393px] mx-auto overflow-x-hidden">
-      {/* ÜST HAFTALIK GÜN ŞERİDİ */}
       <header className="pt-safe px-3 pb-2.5 bg-zinc-900/95 border-b border-zinc-800 sticky top-0 z-20 space-y-2">
         <div className="flex items-center justify-between gap-2">
           <button
@@ -1120,37 +953,21 @@ export default function App() {
       <main className="flex-1 p-3 pb-28 space-y-3 min-w-0">
         {tab === 'diary' && (
           <>
-            {duplicateGroups.length > 0 && (
-              <div className="bg-rose-950/50 border border-rose-600/60 rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                <span className="text-rose-200 truncate">
-                  <strong>{duplicateGroups.length}</strong> çift kayıt bulundu.
+            {suspiciousOtherDrinks.length > 0 && (
+              <div className="bg-sky-950/60 border border-sky-500/50 rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-xs">
+                <span className="text-sky-200 truncate">
+                  <strong>{suspiciousOtherDrinks.length}</strong> diğer içecekte yüksek ml görünüyor.
                 </span>
                 <button
                   type="button"
-                  onClick={() => setDuplicatesModalOpen(true)}
-                  className="px-3 py-1.5 bg-rose-400 text-black font-bold rounded-xl shrink-0"
+                  onClick={() => setSuspiciousDrinksModalOpen(true)}
+                  className="px-3 py-1.5 bg-sky-400 text-slate-950 font-bold rounded-xl shrink-0"
                 >
-                  Temizle
+                  Listele
                 </button>
               </div>
             )}
 
-            {suspect100gLogs.length > 0 && (
-              <div className="bg-amber-950/50 border border-amber-600/60 rounded-2xl px-3 py-2 flex items-center justify-between gap-2 text-xs">
-                <span className="text-amber-200 truncate">
-                  <strong>{suspect100gLogs.length}</strong> eski 100g kayıt var.
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSuspectModalOpen(true)}
-                  className="px-3 py-1.5 bg-amber-400 text-black font-bold rounded-xl shrink-0"
-                >
-                  İncele
-                </button>
-              </div>
-            )}
-
-            {/* ÜÇLÜ KALORİ HALKASI + MAKRO ÇUBUKLARI */}
             <section className="bg-zinc-900 border border-zinc-800 rounded-3xl p-3.5 space-y-2.5">
               <TripleCalorieRings
                 consumedKcal={consumedKcal}
@@ -1198,7 +1015,7 @@ export default function App() {
                 </div>
                 <button
                   type="button"
-                  onClick={() => setLoggerTarget({ mealId: 'meal_drink', mealName: 'Öğün 1', initialMode: 'drinks' })}
+                  onClick={() => setLoggerTarget({ mealId: 'meal_drink', mealName: 'Öğün 1', initialMode: 'drinks', entryKind: 'drink' })}
                   className="px-3 py-2 bg-sky-400 text-slate-950 rounded-2xl text-xs font-bold flex items-center gap-1 shrink-0"
                 >
                   <Search className="w-3.5 h-3.5" /> İçecek
@@ -1360,7 +1177,7 @@ export default function App() {
                       </button>
                       <button
                         type="button"
-                        onClick={() => setLoggerTarget({ mealId: grp.mealId, mealName: grp.rawMeal, initialMode: 'search', isSnackFlow: false })}
+                        onClick={() => setLoggerTarget({ mealId: grp.mealId, mealName: grp.rawMeal, initialMode: 'search', entryKind: 'food' })}
                         className="p-2 bg-emerald-400 text-black font-bold rounded-xl"
                       >
                         <Plus className="w-4 h-4" />
@@ -1388,7 +1205,7 @@ export default function App() {
               );
             })}
 
-            {/* ATIŞTIRMALIK KARTI */}
+            {/* ATIŞTIRMALIK KARTI (YALNIZCA entryKind='snack' kayıtları) */}
             <section className="bg-zinc-900 border border-zinc-800 rounded-2xl overflow-hidden">
               <div className="px-3.5 py-2.5 flex items-center justify-between gap-2">
                 <button type="button" onClick={() => setSnacksOpen((o) => !o)} className="flex-1 min-w-0 text-left">
@@ -1444,62 +1261,46 @@ export default function App() {
         )}
       </main>
 
-      {/* ÇİFT KAYIT TEMİZLEME MODALI */}
-      {duplicatesModalOpen && (
+      {/* ŞÜPHELİ DİĞER İÇECEKLER LİSTESİ (KULLANICI DÜZELTİR) */}
+      {suspiciousDrinksModalOpen && (
         <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
           <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 w-full max-w-sm max-h-[80vh] overflow-y-auto space-y-3 text-xs">
             <div className="flex items-center justify-between">
-              <h3 className="font-bold text-sm text-rose-300">Çift Kayıtlar</h3>
-              <button type="button" onClick={() => setDuplicatesModalOpen(false)} className="p-1 bg-zinc-800 rounded-full">
+              <h3 className="font-bold text-sm text-sky-300">Kontrol Edilecek Diğer İçecekler</h3>
+              <button type="button" onClick={() => setSuspiciousDrinksModalOpen(false)} className="p-1 bg-zinc-800 rounded-full">
                 <X className="w-4 h-4" />
               </button>
             </div>
-            {duplicateGroups.map((g) => (
-              <div key={g.key} className="bg-zinc-950 border border-zinc-800 rounded-2xl p-3 flex items-center justify-between gap-2">
+            {suspiciousOtherDrinks.map((d) => (
+              <div key={d.id} className="bg-zinc-950 border border-zinc-800 rounded-2xl p-3 flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="font-semibold text-white truncate">{g.label}</div>
-                  <div className="text-zinc-400">{g.items.length} kopya ({g.kind === 'liquid' ? 'İçecek' : 'Öğün'})</div>
+                  <div className="font-semibold text-white truncate">{d.name}</div>
+                  <div className="text-zinc-400">{d.volumeMl} ml • {d.kcal} kcal</div>
                 </div>
                 <button
                   type="button"
-                  onClick={() => void removeDuplicateGroupExtras(g)}
-                  className="px-3 py-1.5 bg-rose-500 text-white font-bold rounded-xl shrink-0"
+                  onClick={() => {
+                    setSuspiciousDrinksModalOpen(false);
+                    openDrinkEditor({
+                      key: d.id,
+                      name: d.name,
+                      isWater: false,
+                      totalVolumeMl: d.volumeMl,
+                      totalKcal: d.kcal,
+                      totalProtein: d.protein,
+                      totalCarbs: d.carbs,
+                      totalFat: d.fat,
+                      lastTimestamp: d.timestamp,
+                      sourceIds: [d.id],
+                      sample: d
+                    });
+                  }}
+                  className="px-3 py-1.5 bg-sky-400 text-slate-950 font-bold rounded-xl shrink-0"
                 >
-                  Fazlayı Sil
+                  Düzenle
                 </button>
               </div>
             ))}
-          </div>
-        </div>
-      )}
-
-      {suspectModalOpen && (
-        <div className="fixed inset-0 z-50 bg-black/75 flex items-center justify-center p-4">
-          <div className="bg-zinc-900 border border-zinc-800 rounded-3xl p-4 w-full max-w-sm max-h-[80vh] overflow-y-auto space-y-3 text-xs">
-            <div className="flex items-center justify-between">
-              <h3 className="font-bold text-sm text-amber-300">100g Eski Kayıtlar</h3>
-              <button type="button" onClick={() => setSuspectModalOpen(false)} className="p-1 bg-zinc-800 rounded-full">
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            {suspect100gLogs.map((s) => {
-              const targetG = (s.name || '').toLowerCase().includes('rice') ? 50 : 30;
-              return (
-                <div key={s.id} className="bg-zinc-950 border border-zinc-800 rounded-2xl p-3 flex items-center justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="font-semibold text-white truncate">{s.name}</div>
-                    <div className="text-zinc-400">{s.date} • {s.kcal} kcal</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void fixSuspect100gLog(s)}
-                    className="px-3 py-1.5 bg-amber-400 text-black font-bold rounded-xl shrink-0"
-                  >
-                    {targetG}g Yap
-                  </button>
-                </div>
-              );
-            })}
           </div>
         </div>
       )}
@@ -1642,7 +1443,7 @@ export default function App() {
                 onChange={(e) =>
                   setEditingEntry({
                     ...editingEntry,
-                    draft: computeBasketItem({ ...editingEntry.draft, quantity: Math.max(0, Number(e.target.value) || 0) })
+                    draft: computeBasketItem({ ...editingEntry.draft, quantity: Math.max(0.5, Number(e.target.value) || 1) })
                   })
                 }
                 className="bg-zinc-950 border border-zinc-800 rounded-xl px-2.5 py-2 text-white font-bold"
@@ -1701,7 +1502,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={async () => {
-                  const nextMeal = targetMealId === 'meal_snack' ? 'Ara Öğün / Atıştırmalık' : targetMealName;
+                  const nextMeal = targetMealId === 'meal_snack' ? 'Atıştırmalık' : targetMealName;
                   await dbService.addFoodLog({ ...movingEntry, meal: nextMeal });
                   setMovingEntry(null);
                   await refreshAll();
@@ -1721,7 +1522,7 @@ export default function App() {
             <button type="button" onClick={() => { setPlusMenuOpen(false); openNextMealLogger(); }} className="py-3 bg-zinc-950 border border-zinc-800 rounded-2xl flex flex-col items-center gap-1 font-bold text-emerald-400">
               <Utensils className="w-4 h-4" /> Yemek
             </button>
-            <button type="button" onClick={() => { setPlusMenuOpen(false); setLoggerTarget({ mealId: 'meal_drink', mealName: 'Öğün 1', initialMode: 'drinks' }); }} className="py-3 bg-zinc-950 border border-zinc-800 rounded-2xl flex flex-col items-center gap-1 font-bold text-sky-400">
+            <button type="button" onClick={() => { setPlusMenuOpen(false); setLoggerTarget({ mealId: 'meal_drink', mealName: 'Öğün 1', initialMode: 'drinks', entryKind: 'drink' }); }} className="py-3 bg-zinc-950 border border-zinc-800 rounded-2xl flex flex-col items-center gap-1 font-bold text-sky-400">
               <Droplets className="w-4 h-4" /> İçecek
             </button>
             <button type="button" onClick={() => { setPlusMenuOpen(false); openSnackLogger(); }} className="py-3 bg-zinc-950 border border-zinc-800 rounded-2xl flex flex-col items-center gap-1 font-bold text-amber-400">
@@ -1763,7 +1564,7 @@ export default function App() {
           mealId={loggerTarget.mealId}
           initialMeal={loggerTarget.mealName}
           initialMode={loggerTarget.initialMode}
-          isSnackFlow={loggerTarget.isSnackFlow}
+          entryKind={loggerTarget.entryKind || 'food'}
           existingMealLogs={foodLogs.filter((f) => mealKeyFromName(f.meal) === mealKeyFromName(loggerTarget.mealName))}
           onClose={() => setLoggerTarget(null)}
           onSaved={() => void refreshAll()}
